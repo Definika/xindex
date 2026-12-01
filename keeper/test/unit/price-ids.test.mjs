@@ -31,3 +31,19 @@ test("the wrapped coins are the list's wrapped xStocks: the coins PythIds.sol pr
   // No plain coin is taken for a wrapper: the catalogue's other 62 are priced at their feed alone.
   assert.equal(Object.keys(MAINNET_PRICE_IDS).filter((t) => !MAINNET_WRAPPED.includes(t)).length, 62);
 });
+
+test("the factory's Ethereum feeds are the keeper's catalogue: each listed coin at its id, each wrapper as a vault", () => {
+  const source = read("PriceFeeds.sol");
+  const table = source.slice(source.indexOf("function ethereum()"), source.indexOf("function bnb()"));
+  const ids = [...table.matchAll(/bytes32\((0x[0-9a-f]{64})\)/g)].map((m) => m[1]);
+  const kindsList = table.slice(table.indexOf("kinds = ["), table.indexOf("];", table.indexOf("kinds = [")));
+  const kinds = [...kindsList.matchAll(/\b(?:uint8\()?([123])\)?(?=[,\s]|$)/g)].map((m) => Number(m[1]));
+  const catalogue = Object.entries(MAINNET_PRICE_IDS);
+  assert.equal(ids.length, 171);
+  assert.equal(kinds.length, 171);
+  for (let i = 0; i < catalogue.length; ++i) {
+    const [token, id] = catalogue[i];
+    assert.equal(ids[i], id, `entry ${i}, ${token}, takes the catalogue's id`);
+    assert.equal(kinds[i], MAINNET_WRAPPED.includes(token) ? 2 : 1, `entry ${i}, ${token}, is a vault iff it is wrapped`);
+  }
+});

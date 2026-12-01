@@ -107,7 +107,7 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
             );
         }
 
-        factory = new WeightedIndexFactory(address(this), guardian);
+        factory = new WeightedIndexFactory(address(this), guardian, address(0));
         factory.setApprovedCreator(creator, true);
         zap = new IndexZap(IIndexFactory(address(factory)), IUniversalRouter(A.UNIVERSAL_ROUTER), A.USDC, A.USDT);
 

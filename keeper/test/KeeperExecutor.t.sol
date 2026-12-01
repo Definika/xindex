@@ -752,7 +752,7 @@ contract KeeperExecutorTest is WeightedTest {
     /// @dev A request escrow for another factory's indexes would let the keeper fill requests the factory check never
     ///      saw; the executor refuses it at construction.
     function test_constructorRefusesRequestsOnAnotherFactory() public {
-        WeightedIndexFactory other = new WeightedIndexFactory(owner, guardian);
+        WeightedIndexFactory other = new WeightedIndexFactory(owner, guardian, address(0));
         MintRequests elsewhere = new MintRequests(address(other), address(usdc), address(usdt));
         vm.expectRevert(abi.encodeWithSelector(KeeperExecutor.RequestsMismatch.selector, address(elsewhere)));
         new KeeperExecutor(

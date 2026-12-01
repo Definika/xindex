@@ -6,6 +6,11 @@
         "name": "math",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "prices",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "nonpayable"
@@ -110,6 +115,19 @@
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "PRICES",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "view"
@@ -1536,6 +1554,22 @@
     "inputs": [
       {
         "name": "i",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "BelowOracleValue",
+    "inputs": [
+      {
+        "name": "valueIn",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "floor",
         "type": "uint256",
         "internalType": "uint256"
       }

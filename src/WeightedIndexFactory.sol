@@ -8,8 +8,11 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IWeightedIndexFactory} from "./interfaces/IWeightedIndexFactory.sol";
 import {IWeightedHub} from "./interfaces/IWeightedHub.sol";
+import {IPythPrices} from "./interfaces/IPythPrices.sol";
+import {IPythReader} from "./interfaces/IPythReader.sol";
 import {WeightedHub} from "./WeightedHub.sol";
 import {WeightedMath} from "./WeightedMath.sol";
+import {PythPrices} from "./PythPrices.sol";
 
 /// @title WeightedIndexFactory
 /// @notice An account the owner approved creates an index here, choosing each component's weight. Components come
@@ -27,7 +30,12 @@ import {WeightedMath} from "./WeightedMath.sol";
 ///        be renounced.
 ///
 ///      Prices
-///      - There are none: neither the factory nor an index reads a price, and a listing carries no feed.
+///      - No issue, redeem or claim reads one. A rebalance fill is checked against Pyth's prices through `PRICES`,
+///        which the constructor deploys with the chain's Pyth contract, at the feed {priceFeedOf} names for each
+///        token, and that check can only refuse a fill the units accept.
+///      - The owner sets a token's feed behind LISTING_DELAY, as a listing, and the guardian can cancel it. A feed
+///        reaches every index from the moment it is set, unlike a listing: a wrong one can only stop fills that move
+///        the token, or let one through that the units already accept, never take anything the units forbid.
 ///      - A listing records the token's decimals, which only bound the units an index may start with. An index's
 ///        components and weights are fixed at creation, so no later listing or delisting reaches it. Its units are
 ///        the creator's at creation and move afterwards: a settlement writes new ones, and a streaming fee scales
@@ -95,6 +103,8 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     uint256 public constant MIN_REBALANCE_INTERVAL = 7 days;
     uint256 public constant MAX_REBALANCE_INTERVAL = 91 days;
     address public immutable IMPLEMENTATION;
+    /// @inheritdoc IWeightedIndexFactory
+    address public immutable PRICES;
 
     uint8 private constant MAX_DECIMALS = 18;
     uint256 private constant BPS = 1e4;
@@ -113,6 +123,9 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     mapping(address token => uint256 eta) public listingEta;
     /// @dev The decimals a pending listing read from its token when it was proposed.
     mapping(address token => uint8 decimals) private _pendingDecimals;
+    mapping(address token => IPythPrices.PriceFeed feed) private _priceFeeds;
+    mapping(address token => IPythPrices.PriceFeed feed) private _pendingPriceFeeds;
+    mapping(address token => uint256 eta) private _priceFeedEta;
 
     /// @inheritdoc IWeightedIndexFactory
     mapping(address account => bool approved) public isApprovedCreator;
@@ -144,12 +157,16 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
 
     // A zero guardian is allowed on purpose: it means the factory starts without one.
     // forge-lint: disable-next-item(missing-zero-check)
-    constructor(address initialOwner, address initialGuardian) Ownable(initialOwner) {
+    /// @param pyth Pyth's price contract on this chain, or zero for a factory whose fills no price checks: the deploy
+    ///        script refuses zero, and any address but the chain's own, on every chain it pins.
+    constructor(address initialOwner, address initialGuardian, address pyth) Ownable(initialOwner) {
         // A zero guardian is allowed on purpose, as above.
         // aderyn-fp-next-line(state-no-address-check)
         guardian = initialGuardian;
         emit GuardianSet(address(0), initialGuardian);
-        IMPLEMENTATION = address(new WeightedHub(address(new WeightedMath())));
+        address prices = pyth == address(0) ? address(0) : address(new PythPrices(pyth));
+        PRICES = prices;
+        IMPLEMENTATION = address(new WeightedHub(address(new WeightedMath()), prices));
     }
 
     // ---------------------------------------------------------------------
@@ -535,6 +552,63 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
         _whitelist.pop();
         delete _whitelistPos[token];
         emit TokenWhitelisted(token, false);
+    }
+
+    // ---------------------------------------------------------------------
+    // Price feeds
+    // ---------------------------------------------------------------------
+
+    /// @inheritdoc IWeightedIndexFactory
+    function priceFeedOf(address token) external view returns (IPythPrices.PriceFeed memory) {
+        return _priceFeeds[token];
+    }
+
+    /// @inheritdoc IWeightedIndexFactory
+    function pendingPriceFeed(address token) external view returns (IPythPrices.PriceFeed memory feed, uint256 eta) {
+        return (_pendingPriceFeeds[token], _priceFeedEta[token]);
+    }
+
+    /// @inheritdoc IWeightedIndexFactory
+    function proposePriceFeed(address token, IPythPrices.PriceFeed calldata feed) external onlyOwner {
+        address prices = PRICES;
+        if (prices == address(0)) revert NoOracle();
+        // The question to Pyth's contract below is a view, asked by STATICCALL: nothing it reaches can change state, so
+        // nothing re-enters before the proposal is written.
+        if (feed.kind == IPythPrices.FeedKind.None) {
+            if (feed.id != bytes32(0)) revert InvalidPriceFeed(feed.id);
+            // aderyn-fp-next-line(reentrancy-state-change)
+        } else if (!IPythReader(IPythPrices(prices).PYTH()).priceFeedExists(feed.id)) {
+            revert InvalidPriceFeed(feed.id);
+        }
+        uint256 pending = _priceFeedEta[token];
+        if (pending != 0 && block.timestamp <= pending + PROPOSAL_WINDOW) revert PriceFeedPending(token, pending);
+
+        uint256 eta = block.timestamp + LISTING_DELAY;
+        _priceFeedEta[token] = eta;
+        _pendingPriceFeeds[token] = feed;
+        emit PriceFeedProposed(token, feed.id, feed.kind, eta);
+    }
+
+    /// @inheritdoc IWeightedIndexFactory
+    function cancelPriceFeed(address token) external onlyOwnerOrGuardian {
+        if (_priceFeedEta[token] == 0) revert NoPendingPriceFeed(token);
+        delete _priceFeedEta[token];
+        delete _pendingPriceFeeds[token];
+        emit PriceFeedCancelled(token);
+    }
+
+    /// @inheritdoc IWeightedIndexFactory
+    function executePriceFeed(address token) external {
+        uint256 eta = _priceFeedEta[token];
+        if (eta == 0) revert NoPendingPriceFeed(token);
+        if (block.timestamp < eta) revert PriceFeedNotReady(token, eta);
+        if (block.timestamp > eta + PROPOSAL_WINDOW) revert PriceFeedExpired(token, eta + PROPOSAL_WINDOW);
+
+        IPythPrices.PriceFeed memory feed = _pendingPriceFeeds[token];
+        delete _priceFeedEta[token];
+        delete _pendingPriceFeeds[token];
+        _priceFeeds[token] = feed;
+        emit PriceFeedSet(token, feed.id, feed.kind);
     }
 
     // ---------------------------------------------------------------------

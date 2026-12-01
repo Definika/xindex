@@ -436,8 +436,8 @@
     "test": "test/WeightedMath.vectors.t.sol",
     "edits": [
       {
-        "old": "        if (elapsed > AUCTION_DURATION) revert IWeightedHub.AuctionOver(elapsed);\n",
-        "new": ""
+        "old": "        if (elapsed > AUCTION_DURATION) revert IWeightedHub.AuctionOver(elapsed);\n        uint256 halvings",
+        "new": "        uint256 halvings"
       }
     ]
   },
@@ -1202,14 +1202,14 @@
   },
   {
     "id": "Q6",
-    "what": "the quote's floor rounds down, one unit in the executor's favour",
+    "what": "the value floor, the quote's and Pyth's, rounds down, one unit in the executor's favour",
     "origin": "design/2026-11-10-oracle-free-rebalance.md, section 10: the quote posted with a start",
     "file": "src/WeightedMath.sol",
     "test": "test/WeightedMath.vectors.t.sol",
     "edits": [
       {
-        "old": "        uint256 floor = Math.mulDiv(valueOut, WAD - tolerance, WAD, Math.Rounding.Ceil);\n",
-        "new": "        uint256 floor = Math.mulDiv(valueOut, WAD - tolerance, WAD);\n"
+        "old": "        floor = Math.mulDiv(valueOut, WAD - tolerance, WAD, Math.Rounding.Ceil);\n",
+        "new": "        floor = Math.mulDiv(valueOut, WAD - tolerance, WAD);\n"
       }
     ]
   },
@@ -3118,6 +3118,292 @@
       {
         "old": "        if (isCoinbaseWrapped(token) || isStock(token)) return Listings.Tier.Custodial;",
         "new": "        if (isCoinbaseWrapped(token)) return Listings.Tier.Custodial;"
+      }
+    ]
+  },
+  {
+    "id": "O1",
+    "what": "no fill is checked against Pyth",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedHub.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (PRICES != address(0)) {\n            uint256[] memory values",
+        "new": "        if (false) {\n            uint256[] memory values"
+      }
+    ]
+  },
+  {
+    "id": "O2",
+    "what": "the hub checks Pyth at the auction's last second whenever it fills, so the tolerance never starts low",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedHub.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "            IWeightedMath(MATH).oracleCheck(units, newUnits, values, elapsed);",
+        "new": "            IWeightedMath(MATH).oracleCheck(units, newUnits, values, AUCTION_DURATION);"
+      }
+    ]
+  },
+  {
+    "id": "O3",
+    "what": "the tolerance is the most from the first second",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedMath.sol",
+    "test": "test/WeightedMath.vectors.t.sol",
+    "edits": [
+      {
+        "old": "        return MAX_ORACLE_TOLERANCE * elapsed / AUCTION_DURATION;",
+        "new": "        return MAX_ORACLE_TOLERANCE;"
+      }
+    ]
+  },
+  {
+    "id": "O4",
+    "what": "the tolerance rounds up, toward the executor",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedMath.sol",
+    "test": "test/WeightedMath.vectors.t.sol",
+    "edits": [
+      {
+        "old": "        return MAX_ORACLE_TOLERANCE * elapsed / AUCTION_DURATION;",
+        "new": "        return Math.ceilDiv(MAX_ORACLE_TOLERANCE * elapsed, AUCTION_DURATION);"
+      }
+    ]
+  },
+  {
+    "id": "O5",
+    "what": "a tolerance is given past the auction",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedMath.sol",
+    "test": "test/WeightedMath.vectors.t.sol",
+    "edits": [
+      {
+        "old": "        if (elapsed > AUCTION_DURATION) revert IWeightedHub.AuctionOver(elapsed);\n        // Rounded down",
+        "new": "        // Rounded down"
+      }
+    ]
+  },
+  {
+    "id": "O6",
+    "what": "Pyth's refusal reads as a quote's",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedMath.sol",
+    "test": "test/WeightedMath.vectors.t.sol",
+    "edits": [
+      {
+        "old": "        if (valueIn < floor) revert IWeightedHub.BelowOracleValue(valueIn, floor);",
+        "new": "        if (valueIn < floor) revert IWeightedHub.BelowQuote(valueIn, floor);"
+      }
+    ]
+  },
+  {
+    "id": "O7",
+    "what": "Pyth's confidence is ignored",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        uint256 edge = leaving ? price + p.conf : price - p.conf;",
+        "new": "        uint256 edge = price;"
+      }
+    ]
+  },
+  {
+    "id": "O8",
+    "what": "the confidence leans toward the executor",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        uint256 edge = leaving ? price + p.conf : price - p.conf;",
+        "new": "        uint256 edge = leaving ? price - p.conf : price + p.conf;"
+      }
+    ]
+  },
+  {
+    "id": "O9",
+    "what": "a leaving leg's value rounds down",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "            leaving ? Math.Rounding.Ceil : Math.Rounding.Floor",
+        "new": "            Math.Rounding.Floor"
+      }
+    ]
+  },
+  {
+    "id": "O10",
+    "what": "a price of any age is read",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (p.publishTime + MAX_PRICE_AGE < block.timestamp) revert StalePrice(token, p.publishTime);",
+        "new": ""
+      }
+    ]
+  },
+  {
+    "id": "O11",
+    "what": "a price exactly a minute old is refused",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (p.publishTime + MAX_PRICE_AGE < block.timestamp)",
+        "new": "        if (p.publishTime + MAX_PRICE_AGE <= block.timestamp)"
+      }
+    ]
+  },
+  {
+    "id": "O12",
+    "what": "a price no wider than its confidence is read",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (price <= p.conf) revert UnusablePrice(token);",
+        "new": ""
+      }
+    ]
+  },
+  {
+    "id": "O13",
+    "what": "every leg is valued, the ones that keep their units included",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "            if (next != current) values[i] = _value(tokens[i], next < current);",
+        "new": "            values[i] = _value(tokens[i], next < current);"
+      }
+    ]
+  },
+  {
+    "id": "O14",
+    "what": "a vault is valued as one asset a token",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (kind == FeedKind.Token) return (1, one);",
+        "new": "        if (kind == FeedKind.Token || kind == FeedKind.Vault) return (1, one);"
+      }
+    ]
+  },
+  {
+    "id": "O15",
+    "what": "a stock token's multiplier is ignored",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        return (IMultiplierToken(token).multiplier(), WAD * one);",
+        "new": "        return (1, one);"
+      }
+    ]
+  },
+  {
+    "id": "O16",
+    "what": "a value past what the math can sum is read",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (value > MAX_VALUE) revert UnusablePrice(token);",
+        "new": ""
+      }
+    ]
+  },
+  {
+    "id": "O17",
+    "what": "a token without a feed is valued at feed zero",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/PythPrices.sol",
+    "test": "test/WeightedHub.oracle.t.sol",
+    "edits": [
+      {
+        "old": "        if (feed.kind == FeedKind.None) revert NoPriceFeed(token);",
+        "new": ""
+      }
+    ]
+  },
+  {
+    "id": "O18",
+    "what": "a price feed executes before its delay",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/PythPrices.t.sol",
+    "edits": [
+      {
+        "old": "        if (block.timestamp < eta) revert PriceFeedNotReady(token, eta);\n        if (block.timestamp > eta + PROPOSAL_WINDOW) revert PriceFeedExpired",
+        "new": "        if (block.timestamp > eta + PROPOSAL_WINDOW) revert PriceFeedExpired"
+      }
+    ]
+  },
+  {
+    "id": "O19",
+    "what": "a price feed executes after its window",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/PythPrices.t.sol",
+    "edits": [
+      {
+        "old": "        if (block.timestamp > eta + PROPOSAL_WINDOW) revert PriceFeedExpired(token, eta + PROPOSAL_WINDOW);\n\n        IPythPrices.PriceFeed memory feed",
+        "new": "\n        IPythPrices.PriceFeed memory feed"
+      }
+    ]
+  },
+  {
+    "id": "O20",
+    "what": "a feed Pyth does not have is accepted",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/PythPrices.t.sol",
+    "edits": [
+      {
+        "old": "        } else if (!IPythReader(IPythPrices(prices).PYTH()).priceFeedExists(feed.id)) {",
+        "new": "        } else if (false) {"
+      }
+    ]
+  },
+  {
+    "id": "O21",
+    "what": "anyone cancels a pending feed",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/PythPrices.t.sol",
+    "edits": [
+      {
+        "old": "    function cancelPriceFeed(address token) external onlyOwnerOrGuardian {",
+        "new": "    function cancelPriceFeed(address token) external {"
+      }
+    ]
+  },
+  {
+    "id": "O22",
+    "what": "a second proposal replaces a pending one",
+    "origin": "design/2026-11-22-pyth-check.md",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/PythPrices.t.sol",
+    "edits": [
+      {
+        "old": "        if (pending != 0 && block.timestamp <= pending + PROPOSAL_WINDOW) revert PriceFeedPending(token, pending);",
+        "new": ""
       }
     ]
   }

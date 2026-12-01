@@ -17,6 +17,10 @@ import {IIndexHub} from "../../src/interfaces/IIndexHub.sol";
 import {IRebalanceExecutor} from "../../src/interfaces/IRebalanceExecutor.sol";
 import {IUniversalRouterSwaps} from "../../src/interfaces/IUniversalRouterSwaps.sol";
 import {IXindexErrors} from "../../src/interfaces/IXindexErrors.sol";
+import {IWeightedHub} from "../../src/interfaces/IWeightedHub.sol";
+import {IPythPrices} from "../../src/interfaces/IPythPrices.sol";
+import {IPythReader} from "../../src/interfaces/IPythReader.sol";
+import {PriceFeeds} from "../../script/PriceFeeds.sol";
 import {PathKey} from "../../src/libraries/UniswapV4Types.sol";
 import {CheckToken} from "../../script/CheckToken.s.sol";
 import {ConfigureWeighted} from "../../script/ConfigureWeighted.s.sol";
@@ -417,7 +421,7 @@ contract BnbChainAddressesForkTest is Test, IRebalanceExecutor {
     {
         DeployWeighted deployer = new DeployWeighted();
         (factory, zap, builder, requests) = deployer.deploy(
-            address(this), address(new GuardianSafe()), address(0), address(0), address(0), address(this)
+            address(this), address(new GuardianSafe()), address(0), address(0), address(0), address(0), address(this)
         );
         deployer.checkDeployment(factory, zap, builder, requests);
     }
@@ -464,7 +468,7 @@ contract BnbChainAddressesForkTest is Test, IRebalanceExecutor {
     function testFork_theBnbListMatchesTheChain() public {
         address[] memory list = new ConfigureWeighted().resolveList("bnb");
         assertEq(list.length, B.COUNT);
-        WeightedIndexFactory factory = new WeightedIndexFactory(address(this), address(0));
+        WeightedIndexFactory factory = new WeightedIndexFactory(address(this), address(0), address(0));
         _list(factory, list);
         for (uint256 i = 0; i < list.length; ++i) {
             assertTrue(factory.isWhitelisted(list[i]));
@@ -887,5 +891,56 @@ contract BnbChainAddressesForkTest is Test, IRebalanceExecutor {
         assertFalse(ok, "the zap takes no BNB");
         vm.stopPrank();
         assertEq(IERC20(B.WBNB).balanceOf(alice), 5 ether, "nothing moved");
+    }
+
+    /// @dev The publish time of the batch Pyth's contract on BNB Chain last stored BNB's and ETH's prices in, read on
+    ///      2026-11-22.
+    uint256 constant BNB_BATCH = 1_794_228_600;
+
+    /// @dev A deployment from the book checks its fills against BNB Chain's Pyth: an index of WBNB and ETH, created a
+    ///      fifth off its weights, fills on its weights at Pyth's stored prices and is refused a fill that keeps 3% of
+    ///      what it should bring in, at a tolerance of 1.5%. The clock is moved back to the batch's time, as in Base's
+    ///      suite: a filler posts its own update, which the test cannot sign.
+    function testFork_aFillIsCheckedAgainstPythsOwnContract() public {
+        (WeightedIndexFactory factory,,,) = _deploy();
+        assertEq(IPythPrices(factory.PRICES()).PYTH(), B.PYTH, "the deployment reads the book's Pyth");
+        address[] memory coins = new address[](2);
+        (coins[0], coins[1]) = (B.WBNB, B.ETH);
+        uint256 fill = BNB_BATCH + 30;
+        vm.warp(fill - 2 days - 7 days - 2 hours - 3 hours);
+        for (uint256 i = 0; i < coins.length; ++i) {
+            factory.proposePriceFeed(coins[i], PriceFeeds.feedOf(B.CHAIN_ID, coins[i]));
+        }
+        _list(factory, coins);
+        uint256[] memory market = new uint256[](2);
+        IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
+        for (uint256 i = 0; i < coins.length; ++i) {
+            factory.executePriceFeed(coins[i]);
+            IPythReader.Price memory p = IPythReader(B.PYTH).getPriceUnsafe(PriceFeeds.feedOf(B.CHAIN_ID, coins[i]).id);
+            assertEq(p.publishTime, BNB_BATCH, "one batch");
+            market[i] = uint256(int256(p.price)) * 1e28 / 1e18;
+            // $60 of BNB and $40 of ether a share, against weights of a half each.
+            specs[i] = IWeightedIndexFactory.ComponentSpec({
+                token: coins[i], weight: 5000, units: uint256(i == 0 ? 60 : 40) * 1e36 / market[i]
+            });
+        }
+        factory.setApprovedCreator(address(this), true);
+        WeightedHub index = WeightedHub(factory.createIndex("BNB and ETH", "BE", specs, _params()));
+        _issueInKind(index, alice, 100e18);
+
+        vm.warp(index.earliestRebalance());
+        index.startRebalance(0);
+        vm.warp(fill);
+        uint256[] memory fair = index.recordedUnits();
+        uint256 value = fair[0] * market[0] + fair[1] * market[1];
+        (fair[0], fair[1]) = ((value / 2 + market[0] - 1) / market[0], (value / 2 + market[1] - 1) / market[1]);
+        uint256[] memory greedy = index.recordedUnits();
+        greedy[0] = fair[0];
+        greedy[1] = greedy[1] + (fair[1] - greedy[1]) * 97 / 100;
+        vm.expectPartialRevert(IWeightedHub.BelowOracleValue.selector);
+        index.previewRebalance(greedy);
+        deal(B.ETH, address(this), 1e24);
+        index.executeRebalance(fair, "");
+        assertEq(index.recordedUnits(), fair);
     }
 }

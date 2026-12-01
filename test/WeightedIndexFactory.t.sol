@@ -37,17 +37,17 @@ contract WeightedIndexFactoryTest is WeightedTest {
     function test_constructorEmitsTheGuardian() public {
         vm.expectEmit();
         emit IWeightedIndexFactory.GuardianSet(address(0), guardian);
-        WeightedIndexFactory deployed = new WeightedIndexFactory(owner, guardian);
+        WeightedIndexFactory deployed = new WeightedIndexFactory(owner, guardian, address(0));
         assertEq(deployed.guardian(), guardian);
     }
 
     function test_hubConstructorRefusesAZeroMath() public {
         vm.expectRevert(IXindexErrors.ZeroAddress.selector);
-        new WeightedHub(address(0));
+        new WeightedHub(address(0), address(0));
     }
 
     function test_aZeroGuardianIsNone() public {
-        WeightedIndexFactory unguarded = new WeightedIndexFactory(owner, address(0));
+        WeightedIndexFactory unguarded = new WeightedIndexFactory(owner, address(0), address(0));
         assertFalse(unguarded.isOwnerOrGuardian(address(0)));
         assertTrue(unguarded.isOwnerOrGuardian(owner));
     }
@@ -598,7 +598,7 @@ contract WeightedIndexFactoryTest is WeightedTest {
         assertEq(factory.pendingGuardianEta(), 0);
 
         // Without a guardian, nobody but the owner cancels a removal.
-        WeightedIndexFactory unguarded = new WeightedIndexFactory(owner, address(0));
+        WeightedIndexFactory unguarded = new WeightedIndexFactory(owner, address(0), address(0));
         vm.prank(owner);
         unguarded.proposeGuardian(address(0));
         vm.expectRevert(abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, address(0)));

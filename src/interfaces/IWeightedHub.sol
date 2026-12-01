@@ -218,6 +218,10 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     /// @notice The fill brings in `valueIn` at the prices the owner or guardian posted with this proposal, under the
     ///         `floor` the quote asks: the value it takes out, less the tolerance, rounded up.
     error BelowQuote(uint256 valueIn, uint256 floor);
+
+    /// @notice At Pyth's prices the fill brings in `valueIn`, under the `floor` the auction's oracle tolerance allows
+    ///         at this second: what it takes, less that tolerance.
+    error BelowOracleValue(uint256 valueIn, uint256 floor);
     /// @notice After a fill or an issue, the index could not send itself one raw unit of `token`, a leg it bought or
     ///         was just paid, or lost some doing so: a token that blocks the index as a sender would trap what came
     ///         in (RX-12).
@@ -261,6 +265,10 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     /// @notice The settlement arithmetic (`IWeightedMath`) every fill and preview runs. The factory deployed it with
     ///         this implementation, and it never changes.
     function MATH() external view returns (address);
+
+    /// @notice The contract that values a fill's legs at Pyth's prices (`IPythPrices`), which the factory deployed with
+    ///         this implementation; zero when the factory has no oracle, and then no fill is checked against one.
+    function PRICES() external view returns (address);
 
     /// @notice One-time initializer called by the factory in the same transaction as the clone.
     /// @param name_ ERC-20 name, also the EIP-712 domain name for permits.

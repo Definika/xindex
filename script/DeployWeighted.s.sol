@@ -9,6 +9,7 @@ import {BasketBuilder} from "../src/BasketBuilder.sol";
 import {MintRequests} from "../src/MintRequests.sol";
 import {IIndexFactory} from "../src/interfaces/IIndexFactory.sol";
 import {IUniversalRouter} from "../src/interfaces/IUniversalRouter.sol";
+import {IPythPrices} from "../src/interfaces/IPythPrices.sol";
 import {DeployChecks} from "./DeployChecks.sol";
 
 /// @notice Deploys Xindex: `WeightedIndexFactory`, which deploys the `WeightedHub` implementation every index is a
@@ -36,13 +37,16 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///                       Chain; on those two it defaults to the chain's address book, and nothing else is accepted.
 ///   USDC, USDT          The two stablecoins, the only currencies the zap and the basket builder take and pay and
 ///                       MintRequests escrows. Resolved like the router.
+///   PYTH                Pyth's price contract, which every rebalance fill of the factory is checked against. On
+///                       Ethereum, BNB Chain and Base it is the address book's, and nothing else is accepted; elsewhere
+///                       unset builds a factory whose fills no price checks.
 contract DeployWeighted is DeployChecks {
     /// @notice keccak256 of `WeightedIndexFactory`'s init code, which embeds the `WeightedHub` implementation's, as this
     ///         commit builds it with this repository's foundry.toml. With the two below, this is the release record a
     ///         mainnet broadcast is bound to (CF-5): `deploy` refuses to broadcast on a pinned chain from any other build (a
     ///         local edit, a lib/ checkout off foundry.lock, a FOUNDRY_* override), and `test_CF5_*` in
     ///         test/Scripts.t.sol fails until these equal the build, so only a reviewed, CI-green commit moves them.
-    bytes32 public constant FACTORY_INITCODE_HASH = 0x1a8022424f3cb0b1a3bdf8f3d6c149b480764d58d3fa95d211fa6820d6e709d0;
+    bytes32 public constant FACTORY_INITCODE_HASH = 0xa3c84e7463973e7f1c21062d8403a9a5df931cddd32711e49f89f6d985852df4;
     /// @notice keccak256 of `IndexZap`'s init code, as above.
     bytes32 public constant ZAP_INITCODE_HASH = 0xbaadfe5668c0ced3f32af5ab073b5b8602f7ec2999e2aeb3b59d03ab11320e3b;
     /// @notice keccak256 of `BasketBuilder`'s init code, as above.
@@ -67,6 +71,7 @@ contract DeployWeighted is DeployChecks {
             vm.envOr("UNIVERSAL_ROUTER", address(0)),
             vm.envOr("USDC", address(0)),
             vm.envOr("USDT", address(0)),
+            vm.envOr("PYTH", address(0)),
             vm.envOr("OWNER_IS_NOT_A_SAFE", address(0))
         );
     }
@@ -79,27 +84,34 @@ contract DeployWeighted is DeployChecks {
     /// @param router Uniswap's Universal Router, through which the zap and the builder swap; see {resolveRouter}.
     /// @param usdc USDC for the zap, the builder and MintRequests; see {resolveStable}.
     /// @param usdt USDT for the zap, the builder and MintRequests; see {resolveStable}.
+    /// @param pyth Pyth's contract, which the factory's fills are checked against; see {resolvePyth}.
     /// @param acknowledged The owner the operator acknowledges is a contract but not a Safe; see {checkOwner}.
     /// @return factory The deployed factory.
     /// @return zap The deployed zap.
     /// @return builder The deployed basket builder.
     /// @return requests The deployed MintRequests.
-    function deploy(address owner, address guardian, address router, address usdc, address usdt, address acknowledged)
-        public
-        returns (WeightedIndexFactory factory, IndexZap zap, BasketBuilder builder, MintRequests requests)
-    {
+    function deploy(
+        address owner,
+        address guardian,
+        address router,
+        address usdc,
+        address usdt,
+        address pyth,
+        address acknowledged
+    ) public returns (WeightedIndexFactory factory, IndexZap zap, BasketBuilder builder, MintRequests requests) {
         checkBroadcaster();
         checkOwner(owner, acknowledged);
         checkGuardian(owner, guardian);
         router = resolveRouter(router);
         usdc = resolveStable("USDC", usdc, pinnedUsdc());
         usdt = resolveStable("USDT", usdt, pinnedUsdt());
+        pyth = resolvePyth(pyth);
         checkRolesAreNotMarket(owner, guardian, router);
         // What is broadcast on a mainnet is the build this commit records, never whatever the local tree compiles (CF-5).
         if (isPinnedChain()) checkBuild(releaseInitCodeHashes());
 
         vm.startBroadcast();
-        factory = new WeightedIndexFactory(owner, guardian);
+        factory = new WeightedIndexFactory(owner, guardian, pyth);
         // The zap types its factory as `IIndexFactory`, and calls only `isIndex` on it, which this factory answers.
         zap = new IndexZap(IIndexFactory(address(factory)), IUniversalRouter(router), usdc, usdt);
         builder = new BasketBuilder(IIndexFactory(address(factory)), IUniversalRouter(router), usdc, usdt);
@@ -117,6 +129,8 @@ contract DeployWeighted is DeployChecks {
         console2.log("MintRequests:            ", address(requests));
         console2.log("USDC:                    ", usdc);
         console2.log("USDT:                    ", usdt);
+        console2.log("Pyth:                    ", pyth);
+        console2.log("PythPrices:              ", factory.PRICES());
 
         bytes32[5] memory codehashes = checkDeployment(factory, zap, builder, requests);
         console2.log("WeightedIndexFactory hash:", vm.toString(codehashes[0]));
@@ -153,6 +167,15 @@ contract DeployWeighted is DeployChecks {
         address requestsFactory = requests.FACTORY();
         if (requestsFactory != address(factory)) {
             revert WrongWiring("MintRequests.FACTORY", address(factory), requestsFactory);
+        }
+        // On a pinned chain the factory checks its fills against the chain's own Pyth.
+        address prices = factory.PRICES();
+        if (implementation.PRICES() != prices) {
+            revert WrongWiring("WeightedHub.PRICES", prices, implementation.PRICES());
+        }
+        if (isPinnedChain()) {
+            address pyth = prices == address(0) ? address(0) : IPythPrices(prices).PYTH();
+            if (pyth != pinnedPyth()) revert WrongWiring("PythPrices.PYTH", pinnedPyth(), pyth);
         }
         // The three take and pay the same two stablecoins.
         _checkStables("IndexZap", zap.USDC(), zap.USDT(), requests);

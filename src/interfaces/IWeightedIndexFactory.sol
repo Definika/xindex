@@ -4,12 +4,15 @@ pragma solidity 0.8.28;
 import {IIndexFactory} from "./IIndexFactory.sol";
 import {IXindexErrors} from "./IXindexErrors.sol";
 import {IWeightedHub} from "./IWeightedHub.sol";
+import {IPythPrices} from "./IPythPrices.sol";
 
 /// @title IWeightedIndexFactory
 /// @notice Creates indexes whose creators choose each component's weight. Only an account the owner approved creates
 ///         one ({setApprovedCreator}). Components come from a whitelist that the owner lists behind a timelock.
 /// @dev "Owner only" functions revert with OpenZeppelin's `OwnableUnauthorizedAccount` for any other caller.
-///      "Owner or guardian" functions revert with `Unauthorized`. Neither the factory nor any index reads a price.
+///      "Owner or guardian" functions revert with `Unauthorized`. No issue, redeem or claim reads a price. A rebalance
+///      fill is checked against Pyth's prices through {PRICES}, at the feed each token's {priceFeedOf} names, and
+///      that check can only refuse a fill.
 interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice One component of an index to create.
     /// @param token A whitelisted token.
@@ -93,6 +96,12 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     event GuardianChangeCancelled(address indexed newGuardian);
     /// @notice The guardian changed.
     event GuardianSet(address indexed previousGuardian, address indexed newGuardian);
+    /// @notice A change of `token`'s price feed was proposed, executable from `eta`.
+    event PriceFeedProposed(address indexed token, bytes32 id, IPythPrices.FeedKind kind, uint256 eta);
+    /// @notice `token`'s pending price feed change was cancelled.
+    event PriceFeedCancelled(address indexed token);
+    /// @notice `token`'s price feed is now `id`, valued as `kind`; `None` removes it.
+    event PriceFeedSet(address indexed token, bytes32 id, IPythPrices.FeedKind kind);
 
     /// @notice {createIndex} from `account`, which the owner has not approved to create indexes.
     error CreatorNotApproved(address account);
@@ -154,6 +163,18 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     error InvalidFeePolicy();
     /// @notice {openMinting} on `index`, which is not gated.
     error NotGated(address index);
+    /// @notice The factory was deployed without an oracle, so it has no price feeds to set.
+    error NoOracle();
+    /// @notice Pyth has no feed `id` on this chain, or a feed of kind `None` names an id.
+    error InvalidPriceFeed(bytes32 id);
+    /// @notice A price feed change for `token` is already pending, executable from `eta`.
+    error PriceFeedPending(address token, uint256 eta);
+    /// @notice No price feed change is pending for `token`.
+    error NoPendingPriceFeed(address token);
+    /// @notice `token`'s price feed change is executable only from `eta`.
+    error PriceFeedNotReady(address token, uint256 eta);
+    /// @notice `token`'s price feed change expired at `deadline`, unexecuted.
+    error PriceFeedExpired(address token, uint256 deadline);
 
     /// @notice Fewest components an index can hold: one alone is always on its weight.
     function MIN_COMPONENTS() external view returns (uint256);
@@ -375,6 +396,31 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
 
     /// @notice Owner or guardian. Removes `token` from the whitelist; existing indexes keep it.
     function delist(address token) external;
+
+    /// @notice The contract that values a rebalance fill at Pyth's prices (`IPythPrices`), which this factory deployed
+    ///         with its implementation; zero for a factory without an oracle. Every index of this factory reads it.
+    function PRICES() external view returns (address);
+
+    /// @notice `token`'s price feed: Pyth's id and how it values the token. `None` when it has none, and a fill that
+    ///         moves the token then reverts. It reaches every index of this factory from the moment it is set: a feed
+    ///         can only make a fill refused or let one through that the units already accept, so it holds no power
+    ///         over funds.
+    function priceFeedOf(address token) external view returns (IPythPrices.PriceFeed memory);
+
+    /// @notice `token`'s pending price feed change and when it becomes executable; `eta` zero when none was proposed.
+    ///         An expired one keeps its `eta`: it is executable only within PROPOSAL_WINDOW of it.
+    function pendingPriceFeed(address token) external view returns (IPythPrices.PriceFeed memory feed, uint256 eta);
+
+    /// @notice Owner only. Proposes `feed` as `token`'s price feed, or kind `None` to remove it. Pyth must have the id
+    ///         on this chain. Anyone can execute it from LISTING_DELAY later, within PROPOSAL_WINDOW. Reverts
+    ///         `NoOracle` on a factory without one.
+    function proposePriceFeed(address token, IPythPrices.PriceFeed calldata feed) external;
+
+    /// @notice Owner or guardian. Cancels `token`'s pending price feed change.
+    function cancelPriceFeed(address token) external;
+
+    /// @notice Anyone. Executes `token`'s price feed change once its delay has passed and before it expires.
+    function executePriceFeed(address token) external;
 
     /// @notice Owner only. Proposes `newGuardian` (zero removes the role), executable after GUARDIAN_DELAY.
     function proposeGuardian(address newGuardian) external;

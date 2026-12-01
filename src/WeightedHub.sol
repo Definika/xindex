@@ -18,15 +18,17 @@ import {IIndexHub} from "./interfaces/IIndexHub.sol";
 import {IWeightedHub} from "./interfaces/IWeightedHub.sol";
 import {IWeightedIndexFactory} from "./interfaces/IWeightedIndexFactory.sol";
 import {IWeightedMath} from "./interfaces/IWeightedMath.sol";
+import {IPythPrices} from "./interfaces/IPythPrices.sol";
 import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 
 /// @title WeightedHub
 /// @notice An index token fully backed by its components. The components and their weights are fixed at creation.
-///         The index rebalances back toward those weights through an auction that reads no price. See
-///         {IWeightedHub}.
+///         The index rebalances back toward those weights through an auction judged on units, which Pyth's prices
+///         can only refuse. See {IWeightedHub}.
 /// @dev Deployment
 ///      - {WeightedIndexFactory} deploys each index as an EIP-1167 clone of one implementation.
-///      - The factory's constructor deploys the implementation, so `FACTORY` and `MATH` can be immutables.
+///      - The factory's constructor deploys the implementation, so `FACTORY`, `MATH` and `PRICES` can be
+///        immutables.
 ///        Immutables live in the bytecode the clones delegate to, so every clone sees the same values.
 ///      - The storage-based {ReentrancyGuard} needs no initializer: its zero slot means "not entered", so it works in
 ///        a clone. Every function that mints, burns, pays a claim or changes a rebalance shares it.
@@ -43,9 +45,13 @@ import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 ///        attack.
 ///
 ///      Prices
-///      - There are none. No function reads a price, a feed or a pool. Issue, redeem and claims are in kind, and a
-///        rebalance is judged on units alone (below). So no feed can block an exit, misprice a mint or set the terms of
-///        a rebalance, and nobody's keys stand between the holders and their coins.
+///      - Issue, redeem and claims read none: they are in kind. So no feed can block an exit or misprice a mint, and
+///        nobody's keys stand between the holders and their coins.
+///      - A rebalance is judged on units (below), and then checked against Pyth's prices through `PRICES`, which can
+///        only refuse it: a fill must bring in, at those prices, at least what it takes less a tolerance that rises
+///        from nothing to the math's MAX_ORACLE_TOLERANCE over the auction. A price that is stale, missing or wrong
+///        can stop a fill, never pass one the units refuse. On a factory without an oracle (`PRICES` zero, never on
+///        a chain the deploy script pins) the check is not made.
 ///
 ///      Fees
 ///      - An index charges its creator's rate plus the platform's, both fixed at creation, on every issue and redeem.
@@ -70,8 +76,9 @@ import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 ///      - The bar starts at the math's BAR_MAX and halves every BAR_HALF_LIFE. Executors compete to clear it first.
 ///        Among fills worth the same at the market's prices, the one that clears the highest bar is close to the one
 ///        that puts the index on its weights, not exactly it: `L` runs under the logarithm, more so on a leg that
-///        grows much, so a fill a little short of the weights can score a little more (CA-S07). A lone executor at
-///        the auction's end keeps the whole distance; competition is what returns it to the holders.
+///        grows much, so a fill a little short of the weights can score a little more (CA-S07). On units alone a lone
+///        executor at the auction's end keeps the whole distance. Pyth's check bounds what it keeps by the oracle's
+///        tolerance of what it trades, and competition, filling earlier at a smaller tolerance, returns the rest.
 ///      - The caps do not depend on what anything is worth. One fill sends out at most MAX_TURNOVER of each
 ///        component's own units and adds at most the math's MAX_GROWTH of them (V5-M2, RX-15).
 ///      - A fill that changes nothing has no gain, so none can restart the rebalance interval for free (V5-L2). An
@@ -98,6 +105,7 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
     uint256 public constant MAX_TURNOVER = 0.2e18;
     address public immutable FACTORY;
     address public immutable MATH;
+    address public immutable PRICES;
 
     uint256 private constant WAD = 1e18;
     uint256 private constant BPS = 1e4;
@@ -166,10 +174,16 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         _;
     }
 
-    constructor(address math) {
+    /// @param prices The contract that values a fill at Pyth's prices, or zero for a factory without an oracle.
+    // A zero `prices` is allowed on purpose: a factory without an oracle, which the deploy script refuses on mainnets.
+    // forge-lint: disable-next-item(missing-zero-check)
+    constructor(address math, address prices) {
         if (math == address(0)) revert ZeroAddress();
         FACTORY = msg.sender;
         MATH = math;
+        // Zero on purpose for a factory without an oracle; the deploy script refuses that on every pinned chain.
+        // aderyn-fp-next-line(state-no-address-check)
+        PRICES = prices;
         _disableInitializers();
     }
 
@@ -816,9 +830,19 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         uint256[] memory units = _recordedUnits();
         (bar, gain, amountsOut, amountsIn) =
             IWeightedMath(MATH).settlement(elapsed, supply, scale, units, newUnits, weights, _keepMask);
-        // A quote posted with this proposal's start can only refuse what the settlement above accepted.
+        _checkValues(elapsed, units, newUnits);
+    }
+
+    /// @dev The two checks that can only refuse what the settlement accepted. A quote posted with this proposal's
+    ///      start, at its prices. And Pyth's prices, for every fill: only the legs that move are valued, so a leg
+    ///      without a feed, or with a stale one, stops only a fill that moves it.
+    function _checkValues(uint256 elapsed, uint256[] memory units, uint256[] memory newUnits) private view {
         if (_quoteProposal == proposalCount) {
-            IWeightedMath(MATH).quoteCheck(units, newUnits, _quotePrices(n), _quoteTolerance);
+            IWeightedMath(MATH).quoteCheck(units, newUnits, _quotePrices(units.length), _quoteTolerance);
+        }
+        if (PRICES != address(0)) {
+            uint256[] memory values = IPythPrices(PRICES).legValues(_tokens(), units, newUnits);
+            IWeightedMath(MATH).oracleCheck(units, newUnits, values, elapsed);
         }
     }
 
