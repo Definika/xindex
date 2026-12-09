@@ -14,8 +14,8 @@ import {
   parseAbi,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { base, bsc, mainnet, sepolia } from "viem/chains";
 import { HUB_SLOTS } from "./config.mjs";
+import { VIEM_CHAINS } from "./viem-chains.mjs";
 import { barAt, BAR_HALF_LIFE } from "./units.mjs";
 
 const load = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -115,11 +115,6 @@ export function revertReason(error) {
 
 const hex = (x) => numberToHex(x);
 const word = (x) => pad(numberToHex(x), { size: 32 });
-
-/// viem's definition of each chain the keeper runs on: its multicall refuses a block before the chain's own Multicall3
-/// was deployed, and mainnet's dates from block 14,353,601, past Sepolia's head. Without one, viem has no Multicall3
-/// to call at all.
-export const VIEM_CHAINS = { 1: mainnet, 11155111: sepolia, 56: bsc, 8453: base };
 
 export function createChain(cfg) {
   const client = createPublicClient({

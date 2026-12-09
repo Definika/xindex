@@ -158,6 +158,36 @@ export const CHAINS = Object.freeze({
       hubStep: 100, // WETH/USDC's deepest Aero pool, about $224k of USDC deep
     }),
   }),
+  // The Base Sepolia test deployment's market (docs/deployment.md, "Base Sepolia"): Uniswap V3 pools against tUSDC,
+  // the FaucetToken the deployment mints with, at round placeholder prices. Read on chain: SwapRouter02 and QuoterV2
+  // answer factory() with the V3 factory and WETH9() with WETH, and the Token Bridge's chainId() is Base Sepolia's
+  // Wormhole id, 10004. A block every 200 ms, as on Base (200 blocks in 40 s). Only WETH and tWBTC are priced, at
+  // their mainnet counterparts' ids: the four stock stand-ins would take Ondo's share feeds, which the bot values only
+  // through an sValue, and Base Sepolia has no Ondo oracle, so it leaves them alone.
+  84532: Object.freeze({
+    name: "Base Sepolia",
+    chainId: 84532,
+    swapRouter02: "0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4",
+    quoterV2: "0xC5290058841028F1614F3A6F0F5816cAd0df5E27",
+    v3Factory: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
+    weth: "0x4200000000000000000000000000000000000006",
+    usdc: "0x0F7e909C7c3Ac90AD7b7db40a26dF7b1f660b766",
+    tokenBridge: "0x86F55A04690fd7815A3D802bD587e83eA888B239",
+    ethPriceId: WETH_ID,
+    pyth: "0xA2aa501b19aff244D90cc15a4Cf739D2725B5729",
+    priceIds: Object.freeze({
+      "0x4200000000000000000000000000000000000006": WETH_ID, // WETH
+      "0x740235f52c8ba428436f91a28a1a1a93b9a1907c": "0xc9d8b075a5c69303365ae23633d4e085199bf5c520a3b90fed1322a0342ffc33", // tWBTC
+    }),
+    usdcDecimals: 6,
+    blockMs: 200,
+    fillWindowSeconds: 3,
+    l1FeeOracle: "0x420000000000000000000000000000000000000F",
+    maxFeeGwei: "1",
+    priorityFeeGwei: "0.01",
+    ondoOracle: null,
+    localDex: null,
+  }),
 });
 
 /// Ethereum's entry, which the restock service, mainnet-only, uses throughout.

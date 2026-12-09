@@ -44,7 +44,7 @@ test("CHAIN_ID picks the chain's addresses, and the Sepolia keeper can serve req
   assert.equal(c.fillRequests, true);
   assert.equal(marketOf(c.chain).usdc, CHAINS[11155111].usdc);
   assert.deepEqual(ETHEREUM_MARKET, marketOf(MAINNET));
-  assert.throws(() => parseConfig({ ...VALID, CHAIN_ID: "10" }), /CHAIN_ID must be one of 1, 56, 8453, 11155111/);
+  assert.throws(() => parseConfig({ ...VALID, CHAIN_ID: "10" }), /CHAIN_ID must be one of 1, 56, 8453, 84532, 11155111/);
   assert.throws(() => parseConfig({ ...VALID, FILL_AUCTIONS: "yes" }), /FILL_AUCTIONS must be 0 or 1/);
   assert.throws(
     () => parseConfig({ ...VALID, FILL_AUCTIONS: "0", FILL_REQUESTS: "0" }),
@@ -64,6 +64,24 @@ test("Sepolia's entry is the test deployment's market in docs/deployment.md", as
     "tUSDC (FaucetToken, 6 decimals)": sepolia.usdc,
   };
   for (const [row, address] of Object.entries(rows)) assert.ok(docs.includes(`| ${row} | \`${address}\` |`), row);
+});
+
+test("Base Sepolia's entry is the test deployment's market in docs/deployment.md", async () => {
+  const docs = await readFile(new URL("../../../docs/deployment.md", import.meta.url), "utf8");
+  const b = CHAINS[84532];
+  assert.equal(b.name, "Base Sepolia");
+  const rows = {
+    "Uniswap SwapRouter02": b.swapRouter02,
+    "Uniswap QuoterV2": b.quoterV2,
+    "Uniswap V3 factory": b.v3Factory,
+    WETH: b.weth,
+    "Wormhole Token Bridge": b.tokenBridge,
+    "Pyth": b.pyth,
+  };
+  const table = docs.slice(docs.indexOf("### Base Sepolia"), docs.indexOf("### A new deployment"));
+  for (const [row, address] of Object.entries(rows)) assert.ok(table.includes(`| ${row} | \`${address}\` |`), row);
+  assert.ok(table.includes(`\`${b.usdc}\``), "tUSDC");
+  assert.equal(Object.keys(parseConfig({ ...VALID, CHAIN_ID: "84532" }).priceIds).length, 2, "WETH and tWBTC alone");
 });
 
 test("a trailing slash on HERMES_URL is dropped, and a negative minimum profit is a subsidy", () => {

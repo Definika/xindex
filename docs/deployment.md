@@ -292,6 +292,10 @@ The deployer's ether came from Sepolia over Base's standard bridge (`depositETHT
 | Uniswap V4 PoolManager | `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` |
 | Uniswap V3 factory | `0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24` |
 | Uniswap NonfungiblePositionManager | `0x27F971cb582BF9E50F397e4d29a5C7A34f11faA2` |
+| Uniswap SwapRouter02 | `0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4` |
+| Uniswap QuoterV2 | `0xC5290058841028F1614F3A6F0F5816cAd0df5E27` |
+| Wormhole Token Bridge | `0x86F55A04690fd7815A3D802bD587e83eA888B239` |
+| Pyth | `0xA2aa501b19aff244D90cc15a4Cf739D2725B5729` |
 | WeightedMath (`a2bb0ab`, blocks 69,574,868 to 69,574,883 with the next four) | `0x8a00bb0d976e9418C32171d26305be48074D39bC` |
 | WeightedIndexFactory | `0x3541347212cc20603F6dBBC49da3fFfE75e12CB1` |
 | WeightedHub implementation | `0x09DA95249a049a121B0dC072E109643fde34a234` |
@@ -337,12 +341,15 @@ Add `--verify` with `ETHERSCAN_API_KEY` set to verify the contracts, so testers 
 `USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. `test/fork/WeightedExecutorV3.sol`
 fills auctions through SwapRouter02; it is a test fixture without slippage limits, so never fund it on mainnet.
 
-### The keeper on Sepolia
+### The keeper on the testnets
 
 No keeper executor is deployed on either testnet yet. The keeper checks at startup that the hub's storage is laid out
 as this build's (`HUB_SLOTS`), so it serves the deployment of `a2bb0ab` and none of the earlier ones. It runs on
 Sepolia with `CHAIN_ID=11155111`, which takes the market of the table above, with an executor deployed for the factory
-and `MintRequests` as below; the keeper has no Base Sepolia preset. `FILL_AUCTIONS=0` serves requests only; no auction fill has been tried on Sepolia.
+and `MintRequests` as below, and on Base Sepolia with `CHAIN_ID=84532`, whose preset prices WETH and tWBTC alone: the
+four stock stand-ins would take Ondo's share feeds, which the bot values only through an sValue, and Base Sepolia has
+no Ondo oracle. The invariant checker, which holds no key, runs on either. `FILL_AUCTIONS=0` serves requests only; no
+auction fill has been tried on Sepolia.
 A request fill values the basket at the keeper's own prices, off chain: Hermes' prices, each kept only where Sepolia's
 Pyth contract confirms the signed update that carries it, so the keeper needs `PYTH_API_KEY`. The stand-ins are priced
 at the real coins' feeds, and the backend's market maker keeps the test pools at those prices. A request fill valued
