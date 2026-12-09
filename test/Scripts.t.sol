@@ -1195,11 +1195,20 @@ contract ScriptsTest is Test {
         view
         returns (MockUniswapV3Pool)
     {
-        return MockUniswapV3Pool(MockUniswapV3Factory(uniswap.factory).getPool(token, uniswap.weth, fee));
+        return _pool(uniswap, token, uniswap.weth, fee);
+    }
+
+    function _pool(SetupTestMarket.Uniswap memory uniswap, address token, address pair, uint24 fee)
+        internal
+        view
+        returns (MockUniswapV3Pool)
+    {
+        return MockUniswapV3Pool(MockUniswapV3Factory(uniswap.factory).getPool(token, pair, fee));
     }
 
     function test_testMarketSpecs() public view {
-        SetupTestMarket.Spec[] memory list = testMarket.specs();
+        SetupTestMarket.Spec[] memory list = testMarket.sepoliaSpecs();
+        assertEq(abi.encode(list), abi.encode(testMarket.specs()), "Sepolia's market off Base Sepolia");
         assertEq(list.length, 4);
         assertEq(list[0].symbol, "tUSDC");
         assertEq(list[0].decimals, 6);
@@ -1209,6 +1218,88 @@ contract ScriptsTest is Test {
         assertEq(list[3].symbol, "tUNI");
         for (uint256 i = 1; i < list.length; ++i) {
             assertGt(list[i].supply, list[i].dripAmount);
+        }
+    }
+
+    function test_baseSepoliaMarketSpecs() public {
+        SetupTestMarket.Spec[] memory list = testMarket.baseSepoliaSpecs();
+        string[7] memory symbols = ["tUSDC", "tUSDT", "tWBTC", "tNVDA", "tAAPL", "tTSLA", "tCOIN"];
+        assertEq(list.length, symbols.length);
+        for (uint256 i = 0; i < list.length; ++i) {
+            assertEq(list[i].symbol, symbols[i]);
+            assertEq(list[i].currency, i < 2, "tUSDC and tUSDT are the currencies");
+            assertEq(list[i].pairsWithUsd, i > 0, "tUSDC pairs with WETH, every other token with tUSDC");
+            assertGt(list[i].supply, list[i].dripAmount);
+            assertGt(list[i].supply, 2 * testMarket.USD_PAIR_AMOUNT() * 10 ** list[i].decimals / list[i].pairPerToken);
+        }
+        assertEq(list[0].decimals, 6);
+        assertEq(list[1].decimals, 6);
+        assertEq(list[1].pairPerToken, 1e6, "tUSDT starts at one tUSDC");
+        assertGt(list[0].supply, (list.length - 1) * testMarket.USD_PAIR_AMOUNT(), "tUSDC seeds every tUSDC pool");
+
+        assertEq(testMarket.specs().length, 4, "Sepolia's market off Base Sepolia");
+        vm.chainId(testMarket.BASE_SEPOLIA_CHAIN_ID());
+        assertEq(testMarket.specs().length, 7, "Base Sepolia's there");
+    }
+
+    function test_baseSepoliaUniswap() public {
+        SetupTestMarket.Uniswap memory uniswap = testMarket.baseSepoliaUniswap();
+        assertEq(uniswap.factory, 0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24);
+        assertEq(uniswap.positionManager, 0x27F971cb582BF9E50F397e4d29a5C7A34f11faA2);
+        assertEq(uniswap.weth, 0x4200000000000000000000000000000000000006);
+        assertEq(testMarket.BASE_SEPOLIA_CHAIN_ID(), 84_532);
+
+        vm.chainId(testMarket.BASE_SEPOLIA_CHAIN_ID());
+        (SetupTestMarket.Uniswap memory resolved, address universalRouter) = testMarket.chainMarket();
+        assertEq(resolved.factory, uniswap.factory);
+        assertEq(universalRouter, 0x492E6456D9528771018DeB9E87ef7750EF184104);
+        vm.chainId(testMarket.SEPOLIA_CHAIN_ID());
+        (resolved, universalRouter) = testMarket.chainMarket();
+        assertEq(resolved.factory, testMarket.SEPOLIA_UNISWAP_V3_FACTORY());
+        assertEq(universalRouter, 0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b);
+    }
+
+    function test_baseSepoliaMarketPairsWithUsdAndSeedsWithoutEther() public {
+        vm.chainId(testMarket.BASE_SEPOLIA_CHAIN_ID());
+        SetupTestMarket.Uniswap memory uniswap = _uniswap();
+        address[] memory tokens = testMarket.create(uniswap);
+        SetupTestMarket.Spec[] memory list = testMarket.specs();
+        for (uint256 i = 0; i < list.length; ++i) {
+            address pair = i == 0 ? uniswap.weth : tokens[0];
+            MockUniswapV3Pool pool = _pool(uniswap, tokens[i], pair, list[i].fee);
+            assertTrue(address(pool) != address(0));
+            assertEq(
+                pool.sqrtPriceX96(), testMarket.sqrtPriceX96(tokens[i], pair, list[i].decimals, list[i].pairPerToken)
+            );
+        }
+        vm.deal(DEFAULT_SENDER, 1 ether);
+
+        testMarket.seed(uniswap, tokens, 0.05 ether, 0.01 ether);
+
+        assertEq(DEFAULT_SENDER.balance, 0.95 ether, "only tUSDC's WETH pool takes ether");
+        MockPositionManager positions = MockPositionManager(uniswap.positionManager);
+        assertEq(positions.mints(), list.length);
+        uint256 usdSpent = 0;
+        for (uint256 i = 0; i < list.length; ++i) {
+            INonfungiblePositionManager.MintParams memory p = positions.position(i + 1);
+            address pair = i == 0 ? uniswap.weth : tokens[0];
+            uint256 pairAmount = i == 0 ? 0.05 ether : testMarket.USD_PAIR_AMOUNT();
+            uint256 tokenAmount = Math.mulDiv(pairAmount * 2, 10 ** list[i].decimals, list[i].pairPerToken);
+            bool tokenFirst = tokens[i] < pair;
+            assertEq(p.token0, tokenFirst ? tokens[i] : pair);
+            assertEq(p.token1, tokenFirst ? pair : tokens[i]);
+            assertEq(tokenFirst ? p.amount1Desired : p.amount0Desired, pairAmount);
+            assertEq(tokenFirst ? p.amount0Desired : p.amount1Desired, tokenAmount);
+            usdSpent += i == 0 ? tokenAmount : pairAmount;
+        }
+        assertEq(FaucetToken(tokens[0]).balanceOf(DEFAULT_SENDER), list[0].supply - usdSpent);
+
+        address[] memory entries = new ConfigureWeighted().resolveList(testMarket.whitelist(uniswap.weth, tokens));
+        assertEq(entries.length, 6, "the currencies are not listed");
+        assertEq(entries[0], tokens[2]);
+        assertEq(entries[1], uniswap.weth);
+        for (uint256 i = 2; i < entries.length; ++i) {
+            assertEq(entries[i], tokens[i + 1]);
         }
     }
 
@@ -1260,7 +1351,7 @@ contract ScriptsTest is Test {
             assertTrue(address(pool) != address(0));
             assertEq(
                 pool.sqrtPriceX96(),
-                testMarket.sqrtPriceX96(tokens[i], uniswap.weth, list[i].decimals, list[i].wethPerToken)
+                testMarket.sqrtPriceX96(tokens[i], uniswap.weth, list[i].decimals, list[i].pairPerToken)
             );
         }
     }
@@ -1281,7 +1372,7 @@ contract ScriptsTest is Test {
         for (uint256 i = 0; i < list.length; ++i) {
             INonfungiblePositionManager.MintParams memory p = positions.position(i + 1);
             uint256 wethAmount = i == 0 ? 0.3 ether : 0.1 ether;
-            uint256 tokenAmount = Math.mulDiv(wethAmount * 2, 10 ** list[i].decimals, list[i].wethPerToken);
+            uint256 tokenAmount = Math.mulDiv(wethAmount * 2, 10 ** list[i].decimals, list[i].pairPerToken);
             bool tokenFirst = tokens[i] < uniswap.weth;
             assertEq(p.token0, tokenFirst ? tokens[i] : uniswap.weth);
             assertEq(p.token1, tokenFirst ? uniswap.weth : tokens[i]);
@@ -1303,7 +1394,7 @@ contract ScriptsTest is Test {
         address[] memory tokens = testMarket.create(uniswap);
         SetupTestMarket.Spec[] memory list = testMarket.specs();
         MockUniswapV3Pool pool = _pool(uniswap, tokens[1], list[1].fee);
-        uint160 expected = testMarket.sqrtPriceX96(tokens[1], uniswap.weth, list[1].decimals, list[1].wethPerToken);
+        uint160 expected = testMarket.sqrtPriceX96(tokens[1], uniswap.weth, list[1].decimals, list[1].pairPerToken);
         uint160 moved = expected + expected / 10;
         pool.setSqrtPriceX96(moved);
         vm.deal(DEFAULT_SENDER, 1 ether);
@@ -1347,11 +1438,11 @@ contract ScriptsTest is Test {
     }
 
     function test_setupTestMarketRun_readsEnvironment() public {
-        vm.expectRevert(abi.encodeWithSelector(SetupTestMarket.NotSepolia.selector, block.chainid));
+        vm.expectRevert(abi.encodeWithSelector(SetupTestMarket.NotATestnet.selector, block.chainid));
         testMarket.run();
         assertEq(testMarket.SEPOLIA_CHAIN_ID(), 11_155_111);
         vm.chainId(1);
-        vm.expectRevert(abi.encodeWithSelector(SetupTestMarket.NotSepolia.selector, 1));
+        vm.expectRevert(abi.encodeWithSelector(SetupTestMarket.NotATestnet.selector, 1));
         testMarket.run();
 
         vm.etch(testMarket.SEPOLIA_UNISWAP_V3_FACTORY(), address(new MockUniswapV3Factory()).code);
@@ -1376,6 +1467,23 @@ contract ScriptsTest is Test {
         assertEq(seeded, tokens);
         assertEq(MockPositionManager(testMarket.SEPOLIA_POSITION_MANAGER()).mints(), 4);
         assertEq(DEFAULT_SENDER.balance, 0.65 ether, "0.2 + 3 * 0.05 ether wrapped");
+
+        vm.etch(testMarket.BASE_SEPOLIA_UNISWAP_V3_FACTORY(), address(new MockUniswapV3Factory()).code);
+        vm.etch(testMarket.BASE_SEPOLIA_POSITION_MANAGER(), address(new MockPositionManager()).code);
+        vm.etch(testMarket.BASE_SEPOLIA_WETH(), address(new MockWETH()).code);
+        vm.chainId(testMarket.BASE_SEPOLIA_CHAIN_ID());
+        vm.setEnv("MARKET_MODE", "create");
+        tokens = testMarket.run();
+        assertEq(tokens.length, 7, "Base Sepolia's market");
+        joined = vm.toString(tokens[0]);
+        for (uint256 i = 1; i < tokens.length; ++i) {
+            joined = string.concat(joined, ",", vm.toString(tokens[i]));
+        }
+        vm.setEnv("MARKET_MODE", "seed");
+        vm.setEnv("MARKET_TOKENS", joined);
+        assertEq(testMarket.run(), tokens);
+        assertEq(MockPositionManager(testMarket.BASE_SEPOLIA_POSITION_MANAGER()).mints(), 7);
+        assertEq(DEFAULT_SENDER.balance, 0.45 ether, "0.2 more for tUSDC's WETH pool, the only one there");
 
         vm.setEnv("MARKET_MODE", "upside-down");
         vm.expectRevert(abi.encodeWithSelector(SetupTestMarket.UnknownMode.selector, "upside-down"));

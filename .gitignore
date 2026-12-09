@@ -18,6 +18,8 @@ out/
 # record is committed, a rehearsal overwrites its run-latest.json, so check `git status` after one and restore it with
 # `git checkout -- broadcast/`.
 /broadcast/*/11155111/
+# Base Sepolia-fork rehearsals keep chain id 84532, under the same rule.
+/broadcast/*/84532/
 
 
 # Aderyn's default report, written by a local `aderyn .`

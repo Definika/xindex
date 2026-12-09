@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Deploys this build of Xindex on Sepolia or Base Sepolia, owned by the deployer key, and proposes the listings.
+#
+# Run from the repository root (the worktree on feat/quoted-rebalance):
+#   bash script/testnet/deploy-testnets.sh all            # Sepolia, then Base Sepolia, one password prompt
+#   bash script/testnet/deploy-testnets.sh sepolia        # or one chain
+#   bash script/testnet/deploy-testnets.sh base-sepolia
+#
+# Base Sepolia's gas: when the deployer holds under 0.07 ETH there, 0.1 ETH is bridged from its Sepolia balance through
+# Base's standard bridge and the script waits for it (a few minutes).
+#
+# Base Sepolia: builds the test market first (tokens, pools, liquidity), then deploys.
+# Sepolia: reuses the test market already there (tUSDC, tUSDT, tWBTC, tLINK, tUNI and their pools).
+# Then on both: DeployWeighted, the listing proposals (executable 2 days later), and the approved creators.
+#
+# REHEARSAL=1 RPC_URL=http://127.0.0.1:<port> runs it against an anvil fork, the deployer unlocked.
+set -euo pipefail
+
+CHAIN=${1:?usage: deploy-testnets.sh all|sepolia|base-sepolia}
+DEPLOYER=0x82cf2fdb2ccdf463f90379568a2483cd6e732053
+GUARDIAN=0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1
+KEYSTORE="$HOME/.foundry/keystores/sepolia-deployer-2"
+SEPOLIA_RPC=https://ethereum-sepolia-rpc.publicnode.com
+# Base's L1StandardBridge on Sepolia: its portal 0x49f53e41452C74589E85cA1677426Ba426459e85 serves chain 84532.
+BASE_BRIDGE=0xfd0Bf71F60660E2f608ed56e1659C450eB113120
+
+ask_password() {
+  XINDEX_PWFILE=$(mktemp)
+  chmod 600 "$XINDEX_PWFILE"
+  trap 'rm -f "$XINDEX_PWFILE"' EXIT
+  read -rs -p "Keystore password for sepolia-deployer-2: " PW
+  echo
+  printf '%s' "$PW" > "$XINDEX_PWFILE"
+  unset PW
+  export XINDEX_PWFILE
+}
+
+if [ "$CHAIN" = all ]; then
+  [ "${REHEARSAL:-}" = 1 ] || ask_password
+  bash "$0" sepolia
+  bash "$0" base-sepolia
+  exit 0
+fi
+# The deployer and the three signers of the Sepolia test Safe create indexes.
+CREATORS=(0x82cf2fdb2ccdf463f90379568a2483cd6e732053 0x04d2BfB35a3df0FeEAfb238262881CF33C7676D3
+  0x8F20709e988e7976c4Fc5114c8A81a3318F8dE71 0xF6977857aFc5e8f05279745dFF87295e45449722)
+
+case "$CHAIN" in
+  sepolia)
+    CHAIN_ID=11155111
+    RPC=${RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}
+    ROUTER=0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b
+    WETH=0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14
+    # Glamsterdam (EIP-8037) prices creation above Foundry's simulation; the deployer is an EIP-7702 account.
+    EXTRA=(--slow --gas-estimate-multiplier 900)
+    ;;
+  base-sepolia)
+    CHAIN_ID=84532
+    RPC=${RPC_URL:-https://sepolia.base.org}
+    ROUTER=0x492E6456D9528771018DeB9E87ef7750EF184104
+    WETH=0x4200000000000000000000000000000000000006
+    EXTRA=(--slow)
+    ;;
+  *) echo "unknown chain: $CHAIN" >&2; exit 1 ;;
+esac
+
+[ "$(cast chain-id --rpc-url "$RPC")" = "$CHAIN_ID" ] || { echo "$RPC is not chain $CHAIN_ID" >&2; exit 1; }
+[ -f script/DeployWeighted.s.sol ] || { echo "run from the repository root" >&2; exit 1; }
+
+if [ "${REHEARSAL:-}" = 1 ]; then
+  AUTH=(--unlocked --sender "$DEPLOYER")
+  CAUTH=(--unlocked --from "$DEPLOYER")
+else
+  [ -n "${XINDEX_PWFILE:-}" ] || ask_password
+  PWFILE=$XINDEX_PWFILE
+  ADDR=$(cast wallet address --keystore "$KEYSTORE" --password-file "$PWFILE")
+  [ "$(echo "$ADDR" | tr 'A-F' 'a-f')" = "$DEPLOYER" ] || { echo "keystore is $ADDR, not $DEPLOYER" >&2; exit 1; }
+  AUTH=(--keystore "$KEYSTORE" --password-file "$PWFILE" --sender "$DEPLOYER")
+  CAUTH=(--keystore "$KEYSTORE" --password-file "$PWFILE")
+fi
+
+if [ "$CHAIN" = base-sepolia ] && [ "${REHEARSAL:-}" != 1 ]; then
+  NEED=70000000000000000
+  BAL=$(cast balance "$DEPLOYER" --rpc-url "$RPC")
+  if [ "$BAL" -lt "$NEED" ]; then
+    echo "== 0. Bridging 0.1 ETH from Sepolia to Base Sepolia"
+    cast send "$BASE_BRIDGE" "depositETHTo(address,uint32,bytes)" "$DEPLOYER" 200000 0x --value 0.1ether \
+      --rpc-url "$SEPOLIA_RPC" "${CAUTH[@]}" > /dev/null
+    for _ in $(seq 1 90); do
+      sleep 10
+      BAL=$(cast balance "$DEPLOYER" --rpc-url "$RPC")
+      [ "$BAL" -ge "$NEED" ] && break
+    done
+    [ "$BAL" -ge "$NEED" ] || { echo "the deposit has not arrived in 15 minutes: run base-sepolia again later" >&2; exit 1; }
+  fi
+fi
+echo "Deployer balance on $CHAIN: $(cast balance "$DEPLOYER" --rpc-url "$RPC" --ether) ETH"
+
+# The value a script's run() returned, by name, from its latest broadcast record.
+returned() {
+  python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['returns'][sys.argv[2]]['value'])" \
+    "broadcast/$1/$CHAIN_ID/run-latest.json" "$2"
+}
+
+if [ "$CHAIN" = base-sepolia ]; then
+  echo "== 1. Test market: tokens and priced pools"
+  MARKET_MODE=create forge script script/testnet/SetupTestMarket.s.sol --rpc-url "$RPC" "${AUTH[@]}" \
+    --broadcast "${EXTRA[@]}"
+  TOKENS=$(returned SetupTestMarket.s.sol tokens | tr -d '[] ')
+  IFS=, read -r USDC USDT WBTC NVDA AAPL TSLA COIN <<< "$TOKENS"
+  echo "== 2. Test market: liquidity (0.05 WETH in tUSDC's WETH pool, 100,000 tUSDC in each tUSDC pool)"
+  MARKET_MODE=seed MARKET_TOKENS="$TOKENS" USD_POOL_WETH=50000000000000000 \
+    forge script script/testnet/SetupTestMarket.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+  WHITELIST="$WBTC,$WETH,$NVDA,$AAPL,$TSLA,$COIN"
+else
+  USDC=0xD1aF4223B129071f7a1a27ED367E4D72cd7cF8D3
+  USDT=0x33780f7352fA32D4736449516066DF56C7DcF1c1
+  WHITELIST="0x656C9999ad6092F813996C30a2dbe89Ff2F670A9,$WETH,0xC02F993785FC45cF48bF61c24DCbB11F9085A4E4,0xc34fE6c23897ae506368cF3acb0Db96d6D63Bf85"
+fi
+
+echo "== 3. WeightedMath, the factory and its hub implementation, the zap, the basket builder, MintRequests"
+OWNER=$DEPLOYER GUARDIAN=$GUARDIAN UNIVERSAL_ROUTER=$ROUTER USDC=$USDC USDT=$USDT \
+  forge script script/DeployWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+FACTORY=$(returned DeployWeighted.s.sol factory)
+ZAP=$(returned DeployWeighted.s.sol zap)
+BUILDER=$(returned DeployWeighted.s.sol builder)
+REQUESTS=$(returned DeployWeighted.s.sol requests)
+
+echo "== 4. Listing proposals, executable in 2 days"
+V5_MODE=propose V5_FACTORY=$FACTORY V5_WHITELIST="$WHITELIST" V5_LIST=all V5_USDC=$USDC V5_USDT=$USDT \
+  forge script script/ConfigureWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+
+echo "== 5. Approved creators"
+for c in "${CREATORS[@]}"; do
+  cast send "$FACTORY" "setApprovedCreator(address,bool)" "$c" true --rpc-url "$RPC" "${CAUTH[@]}" > /dev/null
+  echo "  $c: $(cast call "$FACTORY" "isApprovedCreator(address)(bool)" "$c" --rpc-url "$RPC")"
+done
+
+ETA=$(cast call "$FACTORY" "listingEta(address)(uint256)" "${WHITELIST%%,*}" --rpc-url "$RPC" | awk '{print $1}')
+OUT="${OUT_DIR:-deployments}/$CHAIN.json"
+mkdir -p "$(dirname "$OUT")"
+python3 -I - "$OUT" <<EOF
+import json, sys
+json.dump({
+  "chain": "$CHAIN", "chainId": $CHAIN_ID, "commit": "$(git rev-parse --short HEAD)",
+  "factory": "$FACTORY", "zap": "$ZAP", "basketBuilder": "$BUILDER", "mintRequests": "$REQUESTS",
+  "owner": "$DEPLOYER", "guardian": "$GUARDIAN", "universalRouter": "$ROUTER", "weth": "$WETH",
+  "usdc": "$USDC", "usdt": "$USDT", "components": "$WHITELIST".split(","), "listingEta": $ETA,
+}, open(sys.argv[1], "w"), indent=2)
+EOF
+echo "== Done. Addresses in $OUT. Listings executable from $(date -r "$ETA" -u '+%Y-%m-%d %H:%M UTC')."
