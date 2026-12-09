@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
+import {IMulticall3} from "forge-std/interfaces/IMulticall3.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {WeightedIndexFactory} from "../../src/WeightedIndexFactory.sol";
@@ -40,7 +41,7 @@ contract NodeExecutor is IRebalanceExecutor {
 ///         a call to it there fails. Nothing here executes a token locally. Every read is an `eth_call` the node
 ///         answers, and the index's whole life is one `eth_simulateV1` request the node runs on top of the forked
 ///         block, under the rules Base runs that day: the factory of this build deployed from its creation code, WETH
-///         and the ten stocks listed through its timelock, which reads each token's decimals from the precompile, an
+///         and the first ten stocks of the list listed through its timelock, which reads each token's decimals from the precompile, an
 ///         index of all eleven created, issued in kind from tokens real holders send, rebalanced by an executor that
 ///         pays the stocks in, and redeemed. Each call carries less gas than one transaction on Base may.
 ///         Skips when BASE_RPC_URL is unset; the node must serve `eth_simulateV1`.
@@ -48,7 +49,7 @@ contract NodeExecutor is IRebalanceExecutor {
 contract BaseStocksForkTest is Test {
     /// @dev Block the fork pins to; BASE_FORK_BLOCK overrides it for a non-archive RPC that only serves recent state.
     ///      The suite passed whole here.
-    uint256 constant FORK_BLOCK = 60_529_140;
+    uint256 constant FORK_BLOCK = 68_156_651;
     /// @dev The gas a simulated call may use. The widest, the factory's deployment, gets less than the 16,777,216 a
     ///      transaction on Base is held to; the simulated blocks keep Base's own limit, so each block's calls fit one.
     uint256 constant DEPLOY_GAS = 16_000_000;
@@ -58,8 +59,13 @@ contract BaseStocksForkTest is Test {
     /// @dev The factory's `LISTING_DELAY`, which the simulation waits out between its first two blocks.
     uint256 constant LISTING_DELAY = 2 days;
 
-    uint256 constant STOCKS = 10;
-    uint256 constant LEGS = STOCKS + 1;
+    /// @dev The stocks the simulated index holds: the first ten of Base's list, each with a holder below.
+    uint256 constant INDEXED = 10;
+    /// @dev Multicall3, at the address it has on every chain: the names test reads every stock through it.
+    address constant MULTICALL3 = 0xcA11bde05977b3631167028862bE2a173976CA11;
+    /// @dev How many stocks one read of the names test asks about, three calls each.
+    uint256 constant READ_BATCH = 120;
+    uint256 constant LEGS = INDEXED + 1;
     /// @dev One thousandth of an ether and one hundredth of each stock per index token; the stocks have 8 decimals.
     uint256 constant U_WETH = 1e15;
     uint256 constant U_STOCK = 1e6;
@@ -268,13 +274,16 @@ contract BaseStocksForkTest is Test {
     // The tokens
     // ---------------------------------------------------------------------
 
-    function _stocks() internal pure returns (address[STOCKS] memory) {
-        return B.stocks();
+    function _stocks() internal pure returns (address[INDEXED] memory held) {
+        address[478] memory all = B.stocks();
+        for (uint256 i = 0; i < INDEXED; ++i) {
+            held[i] = all[i];
+        }
     }
 
     /// @dev A holder of each stock at the pinned block, in the list's order: pools and vaults that hold far more than
     ///      the simulation moves. Read from each token's transfers.
-    function _holders() internal pure returns (address[STOCKS] memory) {
+    function _holders() internal pure returns (address[INDEXED] memory) {
         return [
             0xF668e21993f0ACd7ab00BB1cFbAeD0df28A3C8EC, // NVDAc
             0xd072410fa13D242e1d53721Bcf7AF02e3455DC96, // METAc
@@ -290,31 +299,537 @@ contract BaseStocksForkTest is Test {
     }
 
     function _legs() internal pure returns (address[] memory legs) {
-        address[STOCKS] memory stocks = _stocks();
+        address[INDEXED] memory stocks = _stocks();
         legs = new address[](LEGS);
         legs[0] = B.WETH;
-        for (uint256 i = 0; i < STOCKS; ++i) {
+        for (uint256 i = 0; i < INDEXED; ++i) {
             legs[i + 1] = stocks[i];
         }
     }
 
-    /// @dev Each stock is the token its name says, read from the node: the symbol, eight decimals, a supply, and a
-    ///      multiplier, the shares one token stands for, which a dividend raises while every balance stays as it was.
-    ///      Its code is the one byte every B20 token has, which is why no call to it runs in this test's own EVM.
+    /// @dev Every stock of the list is the token its name says, read from the node through Multicall3, a few calls for
+    ///      all of them: its ticker as its symbol, eight decimals, and a multiplier, the shares one token stands for,
+    ///      which a dividend raises while every balance stays as it was. The ten the index below holds also have a
+    ///      supply, and their code is the one byte every B20 token has, which is why no call to one runs in this test's
+    ///      own EVM. Many of the others have none yet: Coinbase lists a stock before it mints one.
     function testFork_theStocksAreWhatTheirNamesSay() public {
-        address[STOCKS] memory stocks = _stocks();
-        string[STOCKS] memory symbols =
-            ["NVDAc", "METAc", "AAPLc", "GOOGLc", "AMZNc", "MSFTc", "MSTRc", "SNDKc", "SPCXc", "TSLAc"];
-        for (uint256 i = 0; i < STOCKS; ++i) {
-            assertEq(stocks[i].code, hex"ef", symbols[i]);
-            assertEq(abi.decode(_read(stocks[i], abi.encodeCall(IERC20Metadata.symbol, ())), (string)), symbols[i]);
-            assertEq(abi.decode(_read(stocks[i], abi.encodeCall(IERC20Metadata.decimals, ())), (uint8)), 8);
-            assertGt(abi.decode(_read(stocks[i], abi.encodeCall(IERC20.totalSupply, ())), (uint256)), 0, symbols[i]);
-            uint256 multiplier = abi.decode(_read(stocks[i], abi.encodeWithSignature("multiplier()")), (uint256));
-            // Not one share a token: at the pin NVDAc stands at 1.0005 shares after its dividends, SNDKc at 8.
-            assertGt(multiplier, 0, symbols[i]);
-            assertEq(uint8(B.tierOf(stocks[i])), uint8(Listings.Tier.Custodial), "Custodial, as Coinbase's coins");
+        assertEq(B.STOCKS, 478);
+        assertGt(MULTICALL3.code.length, 0, "Multicall3 stands on Base");
+        address[478] memory stocks = B.stocks();
+        string[478] memory symbols = _symbols();
+        for (uint256 from = 0; from < B.STOCKS; from += READ_BATCH) {
+            uint256 n = B.STOCKS - from < READ_BATCH ? B.STOCKS - from : READ_BATCH;
+            IMulticall3.Call3[] memory calls = new IMulticall3.Call3[](3 * n);
+            for (uint256 i = 0; i < n; ++i) {
+                address stock = stocks[from + i];
+                calls[3 * i] = IMulticall3.Call3(stock, false, abi.encodeCall(IERC20Metadata.symbol, ()));
+                calls[3 * i + 1] = IMulticall3.Call3(stock, false, abi.encodeCall(IERC20Metadata.decimals, ()));
+                calls[3 * i + 2] = IMulticall3.Call3(stock, false, abi.encodeWithSignature("multiplier()"));
+            }
+            IMulticall3.Result[] memory results =
+                abi.decode(_read(MULTICALL3, abi.encodeCall(IMulticall3.aggregate3, (calls))), (IMulticall3.Result[]));
+            assertEq(results.length, calls.length);
+            for (uint256 i = 0; i < n; ++i) {
+                string memory symbol = symbols[from + i];
+                assertEq(abi.decode(results[3 * i].returnData, (string)), symbol);
+                assertEq(abi.decode(results[3 * i + 1].returnData, (uint8)), B.STOCK_DECIMALS, symbol);
+                // Not one share a token: NVDAc stood at 1.0005 shares after its dividends, SNDKc at 8.
+                assertGt(abi.decode(results[3 * i + 2].returnData, (uint256)), 0, symbol);
+                assertEq(
+                    uint8(B.tierOf(stocks[from + i])), uint8(Listings.Tier.Custodial), "Custodial, as Coinbase's coins"
+                );
+            }
         }
+        address[INDEXED] memory held = _stocks();
+        for (uint256 i = 0; i < INDEXED; ++i) {
+            assertEq(held[i].code, hex"ef", symbols[i]);
+            assertGt(abi.decode(_read(held[i], abi.encodeCall(IERC20.totalSupply, ())), (uint256)), 0, symbols[i]);
+        }
+    }
+
+    /// @dev Each stock's ticker, in the list's order, as Base's asset list gives it: written out here, not read from
+    ///      the address book.
+    function _symbols() internal pure returns (string[478] memory) {
+        return [
+            "NVDAc",
+            "METAc",
+            "AAPLc",
+            "GOOGLc",
+            "AMZNc",
+            "MSFTc",
+            "MSTRc",
+            "SNDKc",
+            "SPCXc",
+            "TSLAc",
+            "AALc",
+            "AAOIc",
+            "AAPc",
+            "ABNBc",
+            "ABSIc",
+            "ABTc",
+            "ACHRc",
+            "ACIc",
+            "ACMRc",
+            "ADBEc",
+            "ADIc",
+            "ADMAc",
+            "ADSKc",
+            "AEHRc",
+            "AEOc",
+            "AFRMc",
+            "AIc",
+            "ALABc",
+            "ALLc",
+            "ALNTc",
+            "AMATc",
+            "AMBQc",
+            "AMCc",
+            "AMDc",
+            "AMGNc",
+            "AMKRc",
+            "AMPXc",
+            "ANABc",
+            "ANETc",
+            "ANFc",
+            "ANNXc",
+            "ANTc",
+            "APLDc",
+            "APPc",
+            "ARDXc",
+            "ARMc",
+            "ARQTc",
+            "ASSTc",
+            "ASTSc",
+            "AURc",
+            "AVAVc",
+            "AVGOc",
+            "AVTXc",
+            "AXONc",
+            "AXPc",
+            "AXSMc",
+            "AXTIc",
+            "BAc",
+            "BACc",
+            "BALLc",
+            "BBAIc",
+            "BBWIc",
+            "BCRXc",
+            "BEAMc",
+            "BEc",
+            "BIDUc",
+            "BIIBc",
+            "BILIc",
+            "BILLc",
+            "BIRDc",
+            "BJc",
+            "BKSYc",
+            "BLNKc",
+            "BMNRc",
+            "BNCc",
+            "BOOTc",
+            "BOXc",
+            "BRK.Bc",
+            "BROSc",
+            "BUDc",
+            "BWc",
+            "BXc",
+            "BYNDc",
+            "BZFDc",
+            "CADLc",
+            "CAKEc",
+            "CANc",
+            "CATc",
+            "CAVAc",
+            "CBRSc",
+            "CCc",
+            "CEGc",
+            "CELCc",
+            "CELHc",
+            "CGNXc",
+            "CHPTc",
+            "CHWYc",
+            "CIENc",
+            "CIFRc",
+            "CLDXc",
+            "CLFc",
+            "CLOVc",
+            "CLSKc",
+            "CMCSAc",
+            "CMGc",
+            "COHRc",
+            "COHUc",
+            "COLLc",
+            "COMPc",
+            "COPc",
+            "CORTc",
+            "CORZc",
+            "CPNGc",
+            "CRCLc",
+            "CRMc",
+            "CRMDc",
+            "CROXc",
+            "CRVSc",
+            "CRWDc",
+            "CRWVc",
+            "CSCOc",
+            "CVNAc",
+            "CVXc",
+            "DASHc",
+            "DAVEc",
+            "DDOGc",
+            "DECKc",
+            "DELLc",
+            "DHRc",
+            "DISc",
+            "DJTc",
+            "DKSc",
+            "DNAc",
+            "DNUTc",
+            "DOCNc",
+            "DRIc",
+            "DTEc",
+            "DUOLc",
+            "DXCc",
+            "EATc",
+            "EBAYc",
+            "ELFc",
+            "EMRc",
+            "ENPHc",
+            "ENVXc",
+            "EPAMc",
+            "ESc",
+            "ETSYc",
+            "EVERc",
+            "EXELc",
+            "Fc",
+            "FIGc",
+            "FIGRc",
+            "FIGSc",
+            "FIZZc",
+            "FLNCc",
+            "FLYc",
+            "FMCc",
+            "FOURc",
+            "FPSc",
+            "FSLRc",
+            "FUBOc",
+            "FUNc",
+            "FWDIc",
+            "GAMEc",
+            "GAPc",
+            "GEc",
+            "GEMIc",
+            "GERNc",
+            "GILDc",
+            "GLUEc",
+            "GLWc",
+            "GLXYc",
+            "GMEc",
+            "GPROc",
+            "GRPNc",
+            "GSATc",
+            "GSc",
+            "GTc",
+            "GTLBc",
+            "HALOc",
+            "HDc",
+            "HEc",
+            "HIMSc",
+            "HOGc",
+            "HONc",
+            "HOODc",
+            "HPEc",
+            "HPQc",
+            "HRBc",
+            "HSAIc",
+            "HSYc",
+            "HTZc",
+            "HUBSc",
+            "HUTc",
+            "HYMCc",
+            "IBMc",
+            "IBRXc",
+            "IMMXc",
+            "INBXc",
+            "INCYc",
+            "INFQc",
+            "INFYc",
+            "INODc",
+            "INSMc",
+            "INTCc",
+            "INTUc",
+            "IONQc",
+            "IONSc",
+            "IOTc",
+            "IPGPc",
+            "IRONc",
+            "IRWDc",
+            "ISRGc",
+            "ITc",
+            "JACKc",
+            "JBLUc",
+            "JNJc",
+            "JPMc",
+            "KDc",
+            "KLACc",
+            "KMBc",
+            "KOc",
+            "KODKc",
+            "KOPNc",
+            "KRMNc",
+            "KSSc",
+            "KTOSc",
+            "KURAc",
+            "LCIDc",
+            "LEUc",
+            "LFMDc",
+            "LIc",
+            "LITEc",
+            "LLYc",
+            "LOVEc",
+            "LRCXc",
+            "LULUc",
+            "LUNRc",
+            "LUVc",
+            "LWLGc",
+            "LYFTc",
+            "LYVc",
+            "MANEc",
+            "MARAc",
+            "MCDc",
+            "MDBc",
+            "MDGLc",
+            "MEDc",
+            "MIRc",
+            "MIRMc",
+            "MNKDc",
+            "MNSTc",
+            "MPc",
+            "MRKc",
+            "MRNAc",
+            "MRVLc",
+            "MTNc",
+            "MUc",
+            "MVISc",
+            "NCNOc",
+            "NDSNc",
+            "NEMc",
+            "NEXTc",
+            "NFLXc",
+            "NIOc",
+            "NKEc",
+            "NKTRc",
+            "NNc",
+            "NNEc",
+            "NOCc",
+            "NOKc",
+            "NOWc",
+            "NRGc",
+            "NRGVc",
+            "NTAPc",
+            "NTLAc",
+            "NUVBc",
+            "NVAXc",
+            "NVOc",
+            "NVTSc",
+            "OKLOc",
+            "OKTAc",
+            "OLLIc",
+            "OLMAc",
+            "OMERc",
+            "ONc",
+            "ONDSc",
+            "ONTOc",
+            "OPADc",
+            "OPENc",
+            "OPNWc",
+            "OPRAc",
+            "ORCLc",
+            "OUSTc",
+            "OWLc",
+            "PANWc",
+            "PATHc",
+            "Pc",
+            "PCTc",
+            "PCVXc",
+            "PDDc",
+            "PENGc",
+            "PEPc",
+            "PFEc",
+            "PGc",
+            "PHATc",
+            "PINSc",
+            "PLAYc",
+            "PLc",
+            "PLNTc",
+            "PLTRc",
+            "PLUGc",
+            "PMc",
+            "PRAXc",
+            "PRc",
+            "PRMEc",
+            "PSc",
+            "PTGXc",
+            "PTONc",
+            "PUMPc",
+            "PURRc",
+            "PYPLc",
+            "PZZAc",
+            "QBTSc",
+            "QCOMc",
+            "QNTc",
+            "QSc",
+            "QUBTc",
+            "QUITc",
+            "QXOc",
+            "RBLXc",
+            "RBRKc",
+            "RCATc",
+            "RDDTc",
+            "RDWc",
+            "REALc",
+            "REGNc",
+            "RGTIc",
+            "RHc",
+            "RIGLc",
+            "RIOTc",
+            "RIVNc",
+            "RKLBc",
+            "RKTc",
+            "RLAYc",
+            "RMBSc",
+            "ROKc",
+            "ROOTc",
+            "RRc",
+            "RTXc",
+            "RUMc",
+            "RUNc",
+            "RXRXc",
+            "RXTc",
+            "SAILc",
+            "SAMc",
+            "SANAc",
+            "SANc",
+            "SAPc",
+            "SBETc",
+            "SBUXc",
+            "Sc",
+            "SEc",
+            "SERVc",
+            "SEZLc",
+            "SGc",
+            "SHAKc",
+            "SHAZc",
+            "SIDUc",
+            "SKHYc",
+            "SKYDc",
+            "SLDPc",
+            "SLSc",
+            "SMc",
+            "SMCIc",
+            "SMMTc",
+            "SMPLc",
+            "SMRc",
+            "SMTCc",
+            "SNAPc",
+            "SNDXc",
+            "SNOWc",
+            "SOc",
+            "SOCc",
+            "SOFIc",
+            "SONYc",
+            "SOUNc",
+            "SPBc",
+            "SPCEc",
+            "SPHRc",
+            "SRPTc",
+            "STZc",
+            "SVRAc",
+            "SWBIc",
+            "SWKSc",
+            "SYMc",
+            "TAPc",
+            "TDCc",
+            "TDOCc",
+            "TEAMc",
+            "TEMc",
+            "TERc",
+            "TGTc",
+            "TGTXc",
+            "TKOc",
+            "TKRc",
+            "TMDXc",
+            "TNDMc",
+            "TNGXc",
+            "TOSTc",
+            "TRIPc",
+            "TRONc",
+            "TTDc",
+            "TTMIc",
+            "TTWOc",
+            "TWLOc",
+            "TWSTc",
+            "UAAc",
+            "UALc",
+            "UBERc",
+            "Uc",
+            "UCTTc",
+            "UIc",
+            "ULc",
+            "ULTAc",
+            "UMACc",
+            "UNHc",
+            "UPSc",
+            "UPSTc",
+            "USARc",
+            "USDEc",
+            "UTHRc",
+            "VALEc",
+            "Vc",
+            "VCc",
+            "VERAc",
+            "VICRc",
+            "VIRc",
+            "VKTXc",
+            "VOYGc",
+            "VPGc",
+            "VRDNc",
+            "VRTc",
+            "VRTXc",
+            "VSTc",
+            "VSTMc",
+            "VSXYc",
+            "VVVc",
+            "WAYc",
+            "Wc",
+            "WDAYc",
+            "WDCc",
+            "WENc",
+            "WGSc",
+            "WHRc",
+            "WINGc",
+            "WKHSc",
+            "WMTc",
+            "WOLFc",
+            "WOOFc",
+            "WRDc",
+            "WTIc",
+            "WUc",
+            "WULFc",
+            "WWc",
+            "XNCRc",
+            "XOMc",
+            "XXIc",
+            "XYZc",
+            "YELPc",
+            "YETIc",
+            "YOUc",
+            "YUMc",
+            "ZBIOc",
+            "ZBRAc",
+            "ZMc",
+            "ZSc"
+        ];
     }
 
     // ---------------------------------------------------------------------
@@ -421,9 +936,9 @@ contract BaseStocksForkTest is Test {
 
     /// @dev Queues `amount` of each stock sent to `to` by its holder.
     function _queueFunding(address to, uint256 amount) internal {
-        address[STOCKS] memory stocks = _stocks();
-        address[STOCKS] memory holders = _holders();
-        for (uint256 i = 0; i < STOCKS; ++i) {
+        address[INDEXED] memory stocks = _stocks();
+        address[INDEXED] memory holders = _holders();
+        for (uint256 i = 0; i < INDEXED; ++i) {
             _push("a holder sends a stock", holders[i], stocks[i], abi.encodeCall(IERC20.transfer, (to, amount)));
         }
     }
@@ -520,7 +1035,7 @@ contract BaseStocksForkTest is Test {
         marks.backAfterRedeem = _queueBalances(MINTER);
     }
 
-    /// @dev The whole life of an index of WETH and Coinbase's ten stocks, run by Base's node on the real tokens.
+    /// @dev The whole life of an index of WETH and the list's first ten stocks, run by Base's node on the real tokens.
     ///      - The factory, deployed from this build's creation code with a Pyth that answers fresh prices, lists each
     ///        token through its timelock, and sets each token's feed: the proposal reads the token's decimals from the
     ///        precompile.

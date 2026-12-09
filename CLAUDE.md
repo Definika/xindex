@@ -35,9 +35,11 @@ only wallets the owner approves create one.
 - **BNB Chain** (`script/BnbChainAddresses.sol`, 366 tokens): 13 coins, nine of them Binance-Peg and labelled
   Custodial, and the same 353 Ondo tokens (`docs/design/bnb-chain.md`). `V5_WHITELIST=bnb`, `CHECK=bnb`,
   `test/fork/BnbChainAddresses.fork.t.sol`.
-- **Base** (`script/BaseAddresses.sol`, 32 tokens): WETH, AERO and ZRO, which Base issues; thirteen copies Base's own
-  bridge mints of coins on Ethereum's list, each proven on chain and labelled Bridged; and Coinbase's six wrapped coins
-  and ten stock tokens, Custodial (`docs/design/base.md`, `docs/design/coinbase-on-base.md`). `V5_WHITELIST=base`,
+- **Base** (`script/BaseAddresses.sol`, 500 tokens): WETH, AERO and ZRO, which Base issues; thirteen copies Base's own
+  bridge mints of coins on Ethereum's list, each proven on chain and labelled Bridged; Coinbase's six wrapped coins;
+  and the 478 stock tokens Base's own asset list names, all Coinbase's, Custodial. Pyth prices the share of 265 of
+  them; the other 213 are listed without a feed, and no index holds one until the owner sets it (`NoPriceFeed`)
+  (`docs/design/base.md`, `docs/design/coinbase-on-base.md`, section 10). `V5_WHITELIST=base`,
   `CHECK=base`, `test/fork/BaseAddresses.fork.t.sol` and `test/fork/BaseStocks.fork.t.sol`. Coinbase's stock tokens are
   precompiles of Base that the pinned Foundry cannot execute, so their suite runs an index of them on Base's own node
   (`eth_simulateV1`).
@@ -148,7 +150,7 @@ to that chain's guardian's Safe,
 then `script/ConfigureWeighted.s.sol`, which lists each coin of `script/Listings.sol`; the owner then approves the
 wallets that create indexes (`setApprovedCreator`), and nobody can create one before. `script/CheckToken.s.sol` reports on every token before its first
 listing; `V5_WHITELIST=default` is the first four coins and `V5_WHITELIST=wide` the rest, 414 in all, on Ethereum;
-`V5_WHITELIST=bnb` is BNB Chain's 366 and `V5_WHITELIST=base` Base's thirty-two. On chains 1, 56 and 8453 the deploy script resolves the router and the
+`V5_WHITELIST=bnb` is BNB Chain's 366 and `V5_WHITELIST=base` Base's 500. On chains 1, 56 and 8453 the deploy script resolves the router and the
 stablecoins from that chain's address book and refuses any other address
 (`DeployChecks.isPinnedChain`). Sepolia first needs its test market from
 `script/testnet/SetupTestMarket.s.sol`.
@@ -870,6 +872,10 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   (LR-01). It also keeps `[invariant] fail_on_revert = true`: the handler only makes calls that must succeed, so a
   handler action that can legitimately revert has to check its precondition first (`canStartRebalance()`, a non-zero
   balance).
+- `foundry.toml` keeps `disable_block_gas_limit = true`. Foundry otherwise caps every call and creation at the forked
+  block's gas limit, and creating a script contract costs about a whole Base block: `DeployWeighted` some 41M, against
+  Base's 40M, so a Base fork test could not create it, nor, by the same rule, `forge script` against Base. A script contract is run, never
+  deployed; what it broadcasts is held to the chain's limits by the chain's node.
 - **A regression test has to fail without its fix.** Check it against the old code or a mutant before relying on it.
   The logic review found tests that passed either way: mocked return values instead of the real flow, prices that never
   moved between two snapshots, a salt whose fields were never varied one at a time. The mutants worth rerunning on
@@ -1034,7 +1040,8 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   Backed's xStocks are not listed. USDY and OUSG, Ondo's cash tokens, are not. Ondo's mint and redeem desk serves
   eligible non-US users only, and the legal question of offering stocks is the owner's and counsel's.
 - **Base**: the tokens Base issues (WETH, AERO, ZRO), the copies Base's own bridge mints of coins on Ethereum's list,
-  and every token Coinbase issues there, its six wrapped coins and ten stock tokens. Base's AERO is Aero's token.
+  and every token Coinbase issues there: its six wrapped coins and every stock token Base's asset list names, 478.
+  Base's AERO is Aero's token.
   Coinbase offers its stocks outside the United States only.
 - **BNB Chain**: its twelve coins of the first list, CAKE, and Ondo's tokens. Binance-Peg coins are listable, labelled
   Custodial.

@@ -897,7 +897,33 @@ rebalance it replaced, and the later ones what was built on it and found in it.
     `keeper/test/KeeperExecutor.chains.fork.t.sol` (3 of 3 on each chain near its head), the route suite's; mutants
     KV1 to KV10. Not done: the keeper's end-to-end test on this change, which needs an archive node.
 
+- **Every stock of Base's list** (2026-12-09, the owner's call, under "Product decisions";
+  `docs/design/coinbase-on-base.md`, section 10). No contract under `src/` changed, and the release hashes did not
+  move:
+  - `script/BaseAddresses.sol` lists the 478 stock tokens `https://www.base.org/api/stocks` names, the list Base's
+    asset page loads, all Coinbase's: 500 tokens on Base. Each stock is nine bytes of `STOCK_SUFFIXES`, a line with
+    its ticker and its on-chain name; `stocks()` and `isStock` read them, and the first ten keep their constants.
+  - `script/PriceFeeds.sol`: 265 stocks at their share's US feed (`Multiplier`); 213 with none (`None`), listed and
+    held by no index until the owner sets a feed. BIRDc's token names Smartbird, Pyth's BIRD feed Allbirds.
+  - `foundry.toml` sets `disable_block_gas_limit`: Foundry caps a creation at the forked block's gas limit, Base's
+    40M, and `DeployWeighted`, about 39.9M before the change at some 217 gas a byte, passed it. The pin of
+    `foundry.toml` in `test/Repo.t.sol` follows.
+  - Tests: the list against the table written out by hand (`test_CRL08_theBaseListIsTheReleaseRecord`), every
+    unpriced entry a stock (`test_everyListedTokenHasAFeedButBasesUnpricedStocks`), `isStock` on B20 addresses off
+    the list; `BaseStocks.fork` reads all 478 through Multicall3 at block 68,156,651 (2 of 2), and
+    `BaseAddresses.fork` 17 of 17 at block 60,529,140, its admission check leaving out the 63 stocks created after
+    that block. 663 forge tests, coverage 100% on every file, the keeper's 97 and 263, all 379 mutants applying.
+  - Not done: Ethereum's and BNB Chain's fork suites on this change, which touches neither book; the stocks' roles
+    read from the chain; the app's list of Base's coins.
+
 ## Product decisions, as they were made
+
+**Every stock of Base's list** (the owner's call of 2026-12-09: "https://www.base.org/assets here is whole list of
+base stocks. add all of them", then, told the page shows ten, "are you kidding? there are more than hundred
+assets"). The page's own list holds 478, all Coinbase's, and all are listed. The 213 without a Pyth feed for their
+share are listed too and held by no index until one exists: the call named all of them, and the rule of 2026-11-22
+that a fill is checked at Pyth's price stands. Said with it: every stock is Coinbase's, offered outside the United
+States only, and many have no supply yet.
 
 **A pause of minting, and no upgrade** (the owner's calls of 2026-11-23). Reading a line that said each index is a
 fixed clone nobody can upgrade, the owner: "we changed, so clones could be upgradable ... it's bad actually if it's

@@ -1,7 +1,8 @@
 # Coinbase's coins and stocks on Base
 
 2026-11-22. The owner's calls, what was read for them, and what was built the same day. It adds sixteen tokens to
-Base's list, which is thirty-two, and corrects one statement of `docs/design/base.md`. No contract
+Base's list, which was thirty-two, and corrects one statement of `docs/design/base.md`. Since 2026-12-09 the list
+holds every stock Base's own asset list names, 478, and 500 tokens in all (section 10). No contract
 under `src/` changed, and the release hashes did not move. Nothing is deployed on a mainnet yet, on any chain.
 
 ## 1. The calls
@@ -182,11 +183,11 @@ pin is the owner's to move.
 
 ## 8. What it costs, said to the owner
 
-- **Coinbase is a party to sixteen of Base's thirty-two tokens.** It can block an address and pause each of them,
+- **Coinbase is a party to every token it issues on Base**, 484 of Base's 500 since section 10. It can block an address and pause each of them,
   and upgrade each of the five coins it issues there; the chain shows one account doing that upgrade.
 - **No stock token is a share.** The app must show a stock leg at its multiplier, and whoever names a new index's
   units must read it.
-- **The ten stocks rest on a proof run by Base's node**, not on the local fork tests every other token passed, and
+- **The stocks rest on reads and a simulation run by Base's node**, not on the local fork tests every other token passed, and
   the admission check does not read them.
 - **Coinbase offers the stocks outside the United States only.** Who may hold an index of them is the owner's and
   counsel's question.
@@ -208,7 +209,37 @@ pin is the owner's to move.
   index of all twenty-two issued in kind, rebalanced with real transfers and redeemed.
 - `test/fork/BaseStocks.fork.t.sol`, 2 of 2 at the same block: section 5.
 
-## 10. Not done
+## 10. Every stock of Base's list
+
+The owner, on 2026-12-09, pointing at Base's asset page: "https://www.base.org/assets here is whole list of base
+stocks. add all of them", and, told the page shows ten: "are you kidding? there are more than hundred assets". The
+page's HTML holds ten; the list it loads in the browser, `https://www.base.org/api/stocks`, holds 478, every one
+Coinbase's. All 478 are listed, in that list's order, the ten of section 4 first. No contract under `src/` changed.
+
+- **Each is read on chain.** `test/fork/BaseStocks.fork.t.sol` reads every stock through Multicall3 at block
+  68,156,651: its symbol is its ticker in Base's list, it answers eight decimals and a `multiplier()` above zero, and
+  its address is B20's prefix and nine bytes. 63 of them were created after block 60,529,140, where the address-book
+  suite pins: that suite's admission check leaves out a stock with no code at its block. Many had no supply yet when
+  read: Coinbase lists a stock before it mints one.
+- **Pyth prices the share of 265.** Each is a `Multiplier` feed in `script/PriceFeeds.sol`, the share's US feed
+  times the token's multiplier, as for the first ten. The other 213 have no feed whose ticker and company are the
+  token's: their entry is kind `None` with no id, `ConfigureWeighted` proposes no feed for them, and an index holding
+  one cannot be created or filled (`NoPriceFeed`), so each is listed and held by no index until the owner sets its
+  feed. BIRDc is one: its token names Smartbird, where Pyth's BIRD feed names Allbirds.
+- **The book holds each stock as nine bytes** (`STOCK_SUFFIXES`), one line per stock with its ticker and the name
+  it answers on chain; `stocks()` puts B20's prefix back, `isStock` scans the same bytes, and only the first ten are
+  named constants. Written out as code, 478 addresses cost about 27 bytes each in every script that lists them and
+  as much again in `isStock`. `test_CRL08_theBaseListIsTheReleaseRecord` pins every one against a table written
+  out separately.
+- **Found on the way: Foundry caps a creation at the forked block's gas limit**, 40M on Base, and creating
+  `DeployWeighted` already cost about 39.9M before this change, about 217 gas a byte of its code. With the stocks
+  it passed the cap on a Base fork, as it would in `forge script` against Base, which applies the same limit. `foundry.toml` lifts the cap
+  (`disable_block_gas_limit`): a script contract is run, never deployed. Base Sepolia's block is 120M.
+- **What it costs, said to the owner:** 213 of the listed stocks cannot be held until Pyth has their share; the
+  listing is 500 proposals and 287 feeds, which go to the Safe in parts; and every stock is Coinbase's, offered
+  outside the United States only.
+
+## 11. Not done
 
 - The roles of each stock token read from the chain: who mints, who blocks, who sets the multiplier, and whether any
   holder is seizable today.

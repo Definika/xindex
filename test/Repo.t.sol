@@ -21,7 +21,7 @@ contract RepoTest is Test {
     /// @dev keccak256 of the files `test_A712_theCiConfigIsPinnedWhole` pins whole: CI's workflow and the two Foundry
     ///      configs it runs. A change to one fails that test, which prints the new hash, until it is pinned here.
     bytes32 private constant WORKFLOW_HASH = 0xc22104f4a647eb9f85fdd3f8f0e252a8ed9745b07a46000ce9c42f14448c24f7;
-    bytes32 private constant FOUNDRY_TOML_HASH = 0xed56be1c9acc47165fe8a9303665b35391357ee7d85ef998f8c0c74761a0c3c4;
+    bytes32 private constant FOUNDRY_TOML_HASH = 0x7767af5274b432f1750a9b4f277a8ad2350fa9bd2ab10418bf2e6b1071869cc3;
     bytes32 private constant KEEPER_FOUNDRY_TOML_HASH =
         0x5426d5180cca7c4ac15d7fb182272a805a3ce19a143d6c6f8c158f61765d7592;
 

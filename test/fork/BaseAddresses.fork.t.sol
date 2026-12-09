@@ -55,7 +55,7 @@ contract BaseGuardianSafe {
 ///         on a fresh factory and through `CheckToken`, a whole deployment from the address book alone, and an index
 ///         of that deployment issued in kind, rebalanced with real transfers and redeemed, minted and burned through
 ///         the zap on Uniswap's real pools in USDC, ether refused, and bought and sold through `MintRequests` in
-///         both stablecoins. Coinbase's ten stock tokens are precompiles of Base that this suite's EVM cannot
+///         both stablecoins. Coinbase's stock tokens are precompiles of Base that this suite's EVM cannot
 ///         execute: every test here that runs a token leaves them out, and `BaseStocks.fork.t.sol` drives them on
 ///         Base's own node. Skips when BASE_RPC_URL is unset.
 ///         Run: BASE_RPC_URL=... forge test --match-path 'test/fork/BaseAddresses.fork.t.sol' -vvv
@@ -119,7 +119,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     }
 
     /// @dev Every token of the address book this EVM can execute, by the symbol and decimals each answers on chain,
-    ///      written out here rather than read from the list. Coinbase's ten stocks answer on Base's node alone:
+    ///      written out here rather than read from the list. Coinbase's stocks answer on Base's node alone:
     ///      `test/fork/BaseStocks.fork.t.sol` reads them there.
     function testFork_tokensAreWhatTheirNamesSay() public view {
         _assertToken(B.WETH, "WETH", 18);
@@ -170,7 +170,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         }
     }
 
-    /// @dev The list without Coinbase's ten stocks: what this EVM can execute. The stocks are precompiles of Base, and
+    /// @dev The list without Coinbase's stocks: what this EVM can execute. The stocks are precompiles of Base, and
     ///      their suite drives them on Base's node.
     function _evmList() internal pure returns (address[] memory list) {
         address[] memory all = B.all();
@@ -335,7 +335,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     }
 
     /// @dev Every entry of the Base list this EVM can execute, listed on a fresh factory, which records each token's
-    ///      on-chain decimals. The list the listing script builds is these and the ten stocks, which their own suite
+    ///      on-chain decimals. The list the listing script builds is these and the stocks, which their own suite
     ///      lists on Base's node.
     function testFork_theBaseListMatchesTheChain() public {
         assertEq(new ConfigureWeighted().resolveList("base").length, B.COUNT);
@@ -354,14 +354,19 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     ///      can be minted, and burned out of any holder's balance, by the bridge alone, which is how a withdrawal to
     ///      Ethereum works and what trusting the bridge means; none has an owner but MORPHO's, a proxy its issuer's
     ///      Safe upgrades. Each of the five Coinbase Wrapped coins issued here is a proxy one key upgrades, with a
-    ///      mint, a pause and a blocklist. The ten stocks come out for review, unread: precompiles of Base.
+    ///      mint, a pause and a blocklist. Each stock comes out for review, unread: a precompile of Base. A stock
+    ///      Coinbase created after the fork's block has no code here and is left out: the stocks suite reads every one
+    ///      at its own, later pin.
     function testFork_everyBaseTokenPassesTheCheck() public {
         CheckToken checker = new CheckToken();
         address[] memory list = new ConfigureWeighted().baseList();
+        uint256 stocks = 0;
         for (uint256 i = 0; i < list.length; ++i) {
+            if (B.isStock(list[i]) && list[i].code.length == 0) continue;
             CheckToken.Report memory r = checker.check(list[i], address(0), checker.markets());
             checker.log(r);
             if (B.isStock(list[i])) {
+                ++stocks;
                 assertEq(uint8(r.verdict), uint8(CheckToken.Verdict.Review), "a precompile is not judged here");
                 assertEq(uint8(r.transfers), uint8(CheckToken.Transfers.Untested));
                 continue;
@@ -380,6 +385,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
                 if (list[i] != B.MORPHO) assertEq(r.implementation, address(0), "and no key can replace its code");
             }
         }
+        assertGe(stocks, 10, "the stocks standing at the fork's block were checked");
         CheckToken.Report memory weth = checker.check(B.WETH, address(0), checker.markets());
         assertEq(weth.powers, 0, "WETH has no power over a holder");
         CheckToken.Report memory morpho = checker.check(B.MORPHO, address(0), checker.markets());

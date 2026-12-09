@@ -68,7 +68,7 @@ every coin `forge-std` can fund.
 
 ### Base
 
-`script/BaseAddresses.sol` lists thirty-two assets for the Base deployment (`V5_WHITELIST=base`)
+`script/BaseAddresses.sol` lists 500 assets for the Base deployment (`V5_WHITELIST=base`)
 ([`docs/design/base.md`](design/base.md),
 [`docs/design/coinbase-on-base.md`](design/coinbase-on-base.md)), each held in kind there and
 none through Wormhole:
@@ -86,12 +86,15 @@ none through Wormhole:
 - cbBTC, cbETH, cbXRP, cbDOGE, cbLTC and cbADA, Custodial: the Coinbase Wrapped coins. Five are issued on Base,
   each a proxy one account upgrades, with a mint, a pause and a blocklist. cbETH is Base's bridge's copy of
   Ethereum's cbETH, Coinbase's staked ether, whose value rises against ether while balances stay fixed.
-- NVDAc, METAc, AAPLc, GOOGLc, AMZNc, MSFTc, MSTRc, SNDKc, SPCXc and TSLAc, Custodial: Coinbase's stock tokens, each
+- The 478 stock tokens Base's own asset list names (`https://www.base.org/assets`), NVDAc, METAc, AAPLc, GOOGLc,
+  AMZNc, MSFTc, MSTRc, SNDKc, SPCXc and TSLAc first, Custodial: Coinbase's stock tokens, each
   a claim on shares in Alpaca's custody times its `multiplier()`, which a dividend raises and a split multiplies
   while balances stay fixed. Each is a B20 token, a precompile of Base: an EVM without Base's precompiles cannot
   execute one, so `CheckToken` sends it for review unread, and `test/fork/BaseStocks.fork.t.sol` runs an index of
   them on Base's own node. The issuer can block an address, pause, and move a balance no policy exempts. Coinbase
-  offers them outside the United States only.
+  offers them outside the United States only. Pyth has a feed for the share of 265 of them; the other 213 are
+  listed without one, and no index holds one until the owner sets it. BIRDc is among them: its token names
+  Smartbird, where Pyth's BIRD feed names Allbirds. Many had no supply yet when they were read.
 
 Backed's four wrappers on Base (wbCOIN, wbMSTR, wbNVDA, wbTSLA, over its older tokens) are not listed: no Pyth feed
 names their tokens, the rule Ethereum's list follows. Base's mint currencies are Circle's USDC

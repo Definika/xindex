@@ -16,8 +16,9 @@ an index lives on one chain and none spans two. The BNB Chain side and the Base 
 list, deploy checks and a fork suite (`script/BnbChainAddresses.sol`, `script/BaseAddresses.sol`) over the same
 contracts, and everything below describes all three deployments unless it names Ethereum's list, Wormhole or the
 restock service, which are
-Ethereum's. Base lists thirty-two tokens: WETH and AERO, issued there, ZRO, thirteen copies its own bridge mints
-of coins on Ethereum's list, the six Coinbase Wrapped coins, and Coinbase's ten stock tokens, which are precompiles
+Ethereum's. Base lists 500 tokens: WETH and AERO, issued there, ZRO, thirteen copies its own bridge mints
+of coins on Ethereum's list, the six Coinbase Wrapped coins, and the 478 stock tokens Base's own asset list names, all
+Coinbase's, 265 of them priced by Pyth, which are precompiles
 of Base and are tested on Base's node (`docs/design/coinbase-on-base.md`).
 
 **On Ethereum one index holds up to 200 coins, of the top 300 and of Ondo's stocks and ETFs**

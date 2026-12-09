@@ -75,7 +75,8 @@ the bridge alone; MORPHO's copy is a proxy its issuer's Safe, 5 of 9, upgrades.
 ## 4. What it costs, said to the owner
 
 - **No stocks.** A Base index holds crypto only until Backed deploys wrappers there. Superseded on 2026-11-22:
-  Coinbase's ten stock tokens are listed (`docs/design/coinbase-on-base.md`).
+  Coinbase's stock tokens are listed (`docs/design/coinbase-on-base.md`): ten on 2026-11-22, and since 2026-12-09
+  every one Base's asset list names, 478.
 - **Base's bridge is a party to thirteen of the sixteen.** The bridge mints and burns each copy, and the keys that
   upgrade Base can upgrade both of its halves: they reach the whole of each of those legs. It is the trust Base
   itself rests on, so it adds little beyond holding anything on Base, which is why these copies are listed where a
