@@ -1,6 +1,6 @@
 # Deployment
 
-How to deploy Xindex, operate it once deployed, and use the Sepolia test deployment.
+How to deploy Xindex, operate it once deployed, and use the test deployments on Sepolia and Base Sepolia.
 
 ## Deploy
 
@@ -198,42 +198,37 @@ No bot holds a role in Xindex, so these duties have owners and deadlines. Watch 
 | Approve a creating wallet | the listings executed, or a new wallet of the team's | none, but nobody creates an index before | owner signers | `setApprovedCreator(wallet, true)` through the Safe, at once; `isApprovedCreator(wallet)` confirms it, and `CreatorApprovalSet` records it. Withdrawing an approval reaches no index that exists |
 | Hand over factory ownership | `OwnershipTransferStarted` | none: it takes effect as soon as the new owner accepts | owner signers, then the new owner | the one admin change with no delay and no veto; announce it first, and the new owner has to meet the rules the deploy script checks |
 
-## Testnet (Sepolia)
+## Testnets (Sepolia and Base Sepolia)
 
-**What runs on Sepolia is the oracle-free build of `5b7635f`**, not this branch's build, where every start is the
-owner's or guardian's and quoted, which is not deployed there. The table below is the record of what is deployed.
-That build judges a fill on units alone unless its start posted a quote, and anyone may start a rebalance there
-without one. It has no `createAndIssue`, no change of weights, no mint pause, no `cancelRebalance(proposalId)` and no
-partial `claim`; an index there is created with `createIndex` and issued
-afterwards. Its zap and basket builder take legs without a `localRoute`, so this branch's `abi/` does not encode their
-calls: an app reads that deployment through the ABIs of `5b7635f` (`git show 5b7635f:abi/IndexZap.json`). Its
-`MintRequests` returns the same `Request` as this build's, but has neither the bound `requestMint` and
-`requestRedeem` overloads nor `totalEscrow`. Its factory deployed its `WeightedMath` and hub implementation itself,
-and `checkDeployment` passes on the deployment.
-
-The deployment's owner is a 2-of-3 test Safe and its guardian an externally owned account (a mainnet owner needs at
-least 3 signatures, and a mainnet guardian is a Safe of at least two). The four listings (tWBTC, WETH, tLINK, tUNI)
-are proposed through the Safe; the factory's `isWhitelisted(token)` and `listingPending(token)` say whether each has
-executed. The owner Safe's three signers are the factory's approved creators.
-
-The previous deployment, the Pyth-priced build of v5 from `07aeae1`, stays on chain under the same owner and on the
-same test market; nothing in this repository drives it. Its factory lists with `proposeListing(token, priceId)`, its
-`executeRebalance(data, priceUpdate)` is payable and reads a signed Pyth update, and its auctions run 24 hours. Its
-zap was redeployed alone from `70ffa6f` with ether and permit entry points that the current builds do not have. v3
-also runs there, deployed from `4b4dbe4` (tag `v3.0.0`).
+**Sepolia and Base Sepolia run this build, from `a2bb0ab`.** `script/testnet/deploy-testnets.sh` deployed both, and
+`deployments/sepolia.json` and `deployments/base-sepolia.json` record each one's contracts, owner, guardian, market and
+listed tokens. On both the owner is the deployer's own key, `0x82cF2fDb2Ccdf463f90379568a2483Cd6E732053`, the one key
+that lists, approves creators and posts each rebalance's quote, and the guardian is the externally owned account
+`0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1`. A mainnet owner is a Safe of at least three signatures and a mainnet
+guardian a Safe of at least two; the deploy script holds those rules on chains 1, 56 and 8453 only. Every listed token
+is in force, and the approved creators on both chains are the deployer and the three signers of the earlier test Safe
+(`0x04d2BfB35a3df0FeEAfb238262881CF33C7676D3`, `0x8F20709e988e7976c4Fc5114c8A81a3318F8dE71`,
+`0xF6977857aFc5e8f05279745dFF87295e45449722`), so each of them can create an index at once. Timing is mainnet's: a
+rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice and a
+4-hour auction, opened only by the owner or the guardian with a quote.
 
 Sepolia runs Glamsterdam (EIP-8037): creating contracts and storage costs two to four times what
 Foundry's local simulation charges, so `forge script` broadcasts need `--gas-estimate-multiplier 900` (the factory
 alone took 63.6M gas), while `cast send` takes the node's own estimate.
 
-`script/testnet/SetupTestMarket.s.sol` deploys stand-ins for USDC, WBTC, LINK and UNI as `FaucetToken`s, where any
-account can `drip()` a small amount once a day, each with a Uniswap V3 WETH pool at a mainnet-like price so the zap has
-a V3 route to swap through. Nothing in Xindex reads those pools' prices. `create` logs the `V5_WHITELIST` value for
-`ConfigureWeighted`: the addresses of tWBTC, WETH, tLINK and tUNI. Faucet tokens have no value and their supply grows
-with every drip, which nothing reads.
+`script/testnet/SetupTestMarket.s.sol` builds each chain's test market: stand-ins for the coins as `FaucetToken`s, where
+any account can `drip()` a small amount once a day, each with a Uniswap V3 pool at a mainnet-like price so the zap has
+a V3 route to swap through. Nothing in Xindex reads those pools' prices. Faucet tokens have no value and their supply
+grows with every drip, which nothing reads. The test pools are shallow and nobody arbitrages them, so zap prices on
+these markets say nothing about mainnet.
 
-**No V4 pools on this market.** The V4 legs are proven on mainnet forks and against a strict mock of the Universal
-Router's encoding, not on Sepolia.
+**No V4 pools on either market.** The V4 legs are proven on mainnet forks and against a strict mock of the Universal
+Router's encoding, not on a testnet.
+
+### Sepolia
+
+Sepolia's market is tUSDC, tWBTC, tLINK and tUNI, each with a WETH pool, and tUSDT, which has no pool yet, so only
+limit orders use it. The listed tokens are tWBTC, WETH, tLINK and tUNI.
 
 | Sepolia contract | Address |
 |---|---|
@@ -244,82 +239,110 @@ Router's encoding, not on Sepolia.
 | Uniswap SwapRouter02 | `0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E` |
 | Uniswap V3 factory | `0x0227628f3F023bb0B980b67D528571c95c6DaC1c` |
 | Uniswap NonfungiblePositionManager | `0x1238536071E1c677A632429e3655c799b22cDA52` |
-| WeightedIndexFactory (`5b7635f`, blocks 12,163,487 to 12,163,495 with the next four) | `0x60b3CAA43781DE2385E3DFDb05FBfA0B9880549C` |
-| WeightedHub implementation | `0x00DAadC7e118298563d85405422827c65A7A3308` |
-| IndexZap | `0xc915E58293f128F11Cb61A9a186aeC6f3AC390EA` |
-| BasketBuilder | `0xcf422f4C9acCeF6284C416Fbe31926db909BA398` |
-| MintRequests | `0x3A295af2E384FA7cdeF76651963357Bf050e994D` |
-| Owner (2-of-3 Safe) | `0x2Fb4b72C689E21D0d33Bd9D66DbEAdC60b6b0CA2` |
+| WeightedMath (`a2bb0ab`, blocks 12,303,487 to 12,303,491 with the next four) | `0xdE6867DF958d16eD82195e49b5A4799323c4fe6e` |
+| WeightedIndexFactory | `0x84475Ee634263A535A0Aa85B05FE2d6291d6E546` |
+| WeightedHub implementation | `0x048078BA6af62D4f98C71ffA409a88d6961E3871` |
+| IndexZap | `0x0bA5daF951934D51D3AF97687c51F88A944fe8E1` |
+| BasketBuilder | `0xbD0d04b23Cd1013C590A08FE48Ca2f0681CB35a6` |
+| MintRequests | `0x2af006115F0FEaeb43347b5Ed8C4DaB5798EEFDc` |
+| Owner (the deployer's key) | `0x82cF2fDb2Ccdf463f90379568a2483Cd6E732053` |
 | Guardian | `0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1` |
-| Pyth (the keeper's prices; read by the previous deployment's hub, and by no contract of `5b7635f` or of this build) | `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21` |
+| Pyth (the keeper's prices; read by the oldest deployment's hub alone) | `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21` |
 | Wormhole Token Bridge | `0xDB5492265f6038831E89f495670FF909aDe94bd9` |
 | tUSDC (FaucetToken, 6 decimals) | `0xD1aF4223B129071f7a1a27ED367E4D72cd7cF8D3` |
-| tUSDT (FaucetToken, 6 decimals; no Uniswap pool yet, so only limit orders use it) | `0x33780f7352fA32D4736449516066DF56C7DcF1c1` |
+| tUSDT (FaucetToken, 6 decimals) | `0x33780f7352fA32D4736449516066DF56C7DcF1c1` |
 | tWBTC / tLINK / tUNI (FaucetToken) | `0x656C9999ad6092F813996C30a2dbe89Ff2F670A9` / `0xC02F993785FC45cF48bF61c24DCbB11F9085A4E4` / `0xc34fE6c23897ae506368cF3acb0Db96d6D63Bf85` |
 
-The previous deployment, the Pyth-priced build of `07aeae1`:
+Two earlier deployments stay on chain on the same market, and nothing in this repository drives them. The oracle-free
+build of `5b7635f`, under a 2-of-3 test Safe, judges a fill on units alone unless its start posted a quote, and anyone
+may start a rebalance there without one; it lists through the Safe behind a 2-day delay, and its zap and basket
+builder take legs without a `localRoute`, so an app reads it through the ABIs of `5b7635f`
+(`git show 5b7635f:abi/IndexZap.json`). The Pyth-priced build of `07aeae1` lists with `proposeListing(token, priceId)`,
+its `executeRebalance(data, priceUpdate)` is payable and reads a signed Pyth update, and its auctions run 24 hours; its
+zap was redeployed alone from `70ffa6f` with ether and permit entry points that the current builds do not have. v3
+also runs there, deployed from `4b4dbe4` (tag `v3.0.0`).
 
 | Previous Sepolia contract | Address |
 |---|---|
-| WeightedIndexFactory (blocks 11,998,381 to 11,998,385 with the next four) | `0x787139b915753F0CfFfa14708D1e665dCf5AA0bA` |
-| WeightedHub implementation | `0x3ae717ffeE17D3FAd861447703F31011eB8DC609` |
-| WeightedMath | `0xd22BDeF312560309686483F4983966d810f3FA85` |
-| IndexZap (redeployed alone from `70ffa6f`, block 12,055,700, with the ether and permit-mint entry points; the first zap, `0x1CC5cC8bE9553cFe952a4A330071C20cE96d9924`, has neither) | `0xa0CD6C2DB622d28F350423119cAab2C331b759ff` |
-| BasketBuilder | `0xa4AB1233D1Eb2ddcA77C27579A8cB41156452E13` |
-| MintRequests | `0x5b092e8A8ab29A12e2D91bE96C307759B2a12b81` |
+| WeightedIndexFactory (`5b7635f`, blocks 12,163,487 to 12,163,495 with the next four) | `0x60b3CAA43781DE2385E3DFDb05FBfA0B9880549C` |
+| WeightedHub implementation (`5b7635f`) | `0x00DAadC7e118298563d85405422827c65A7A3308` |
+| IndexZap (`5b7635f`) | `0xc915E58293f128F11Cb61A9a186aeC6f3AC390EA` |
+| BasketBuilder (`5b7635f`) | `0xcf422f4C9acCeF6284C416Fbe31926db909BA398` |
+| MintRequests (`5b7635f`) | `0x3A295af2E384FA7cdeF76651963357Bf050e994D` |
+| Owner of both (2-of-3 test Safe) | `0x2Fb4b72C689E21D0d33Bd9D66DbEAdC60b6b0CA2` |
+| WeightedIndexFactory (`07aeae1`, blocks 11,998,381 to 11,998,385 with the next four) | `0x787139b915753F0CfFfa14708D1e665dCf5AA0bA` |
+| WeightedHub implementation (`07aeae1`) | `0x3ae717ffeE17D3FAd861447703F31011eB8DC609` |
+| WeightedMath (`07aeae1`) | `0xd22BDeF312560309686483F4983966d810f3FA85` |
+| IndexZap (`07aeae1`, redeployed alone from `70ffa6f`, block 12,055,700, with the ether and permit-mint entry points; the first zap, `0x1CC5cC8bE9553cFe952a4A330071C20cE96d9924`, has neither) | `0xa0CD6C2DB622d28F350423119cAab2C331b759ff` |
+| BasketBuilder (`07aeae1`) | `0xa4AB1233D1Eb2ddcA77C27579A8cB41156452E13` |
+| MintRequests (`07aeae1`) | `0x5b092e8A8ab29A12e2D91bE96C307759B2a12b81` |
+
+### Base Sepolia
+
+Base Sepolia's market is tUSDC, tUSDT, tWBTC and four stocks, tNVDA, tAAPL, tTSLA and tCOIN, at round placeholder
+prices. tUSDC has a WETH pool holding 0.05 WETH; every other token pairs with tUSDC, 100,000 tUSDC in each pool, since
+the deployer holds tUSDC in any amount and ether is scarce there. The listed tokens are tWBTC, WETH and the four stocks.
+The deployer's ether came from Sepolia over Base's standard bridge (`depositETHTo` on its L1StandardBridge,
+`0xfd0Bf71F60660E2f608ed56e1659C450eB113120`, whose portal serves chain 84532).
+
+| Base Sepolia contract | Address |
+|---|---|
+| WETH | `0x4200000000000000000000000000000000000006` |
+| Uniswap Universal Router | `0x492E6456D9528771018DeB9E87ef7750EF184104` |
+| Uniswap V4 PoolManager | `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` |
+| Uniswap V3 factory | `0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24` |
+| Uniswap NonfungiblePositionManager | `0x27F971cb582BF9E50F397e4d29a5C7A34f11faA2` |
+| WeightedMath (`a2bb0ab`, blocks 69,574,868 to 69,574,883 with the next four) | `0x8a00bb0d976e9418C32171d26305be48074D39bC` |
+| WeightedIndexFactory | `0x3541347212cc20603F6dBBC49da3fFfE75e12CB1` |
+| WeightedHub implementation | `0x09DA95249a049a121B0dC072E109643fde34a234` |
+| IndexZap | `0xf021fA4D07E217a005D331ed573bF8E4a2202E1F` |
+| BasketBuilder | `0x9E6df8aD499A9D60669bC07cA718576B10931523` |
+| MintRequests | `0x6D09e467cBE890f958f35F1d787E027E11ED0954` |
+| Owner (the deployer's key) | `0x82cF2fDb2Ccdf463f90379568a2483Cd6E732053` |
+| Guardian | `0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1` |
+| tUSDC / tUSDT (FaucetToken, 6 decimals) | `0x0F7e909C7c3Ac90AD7b7db40a26dF7b1f660b766` / `0x1Bd45318671106ca3f1d4C127Fc69531541aa8d4` |
+| tWBTC (FaucetToken, 8 decimals) | `0x740235f52c8Ba428436F91a28A1A1A93B9A1907c` |
+| tNVDA / tAAPL / tTSLA / tCOIN (FaucetToken, 8 decimals) | `0xFCA2f8A39b5035728c680f9b34265850F1BcFf52` / `0x0958D6840153b203F8c991B69B8082324497d8a1` / `0xB595764D8C7Cf5cC6c86c0a58a8697F147482035` / `0x48b784c154CAE3E76528EDA9Dc13F20a83C57781` |
 
 ### A new deployment
 
 A new factory is a whole new deployment: the factory takes the `WeightedMath` deployed just before it and deploys the
-hub's implementation, and the zap, the basket builder and `MintRequests` are each built for one factory. Deploying this
-build therefore means every step below except, if the test market above is reused, the first. The listings are token
-addresses, and the owner approves the creating wallets after them. Every rebalance there is started by the owner's Safe
-or the guardian with a quote, as on a mainnet. Indexes of the deployed build stay where they are and are not moved. The
-keeper's executor is built for one factory and one `MintRequests` too, so it is deployed again, and the app and its
-backend are pointed at the new addresses. Until then the Sepolia deployment and this repository's `abi/` are two builds.
-A deployer that is an EIP-7702 delegated account has its gapped nonces refused by Sepolia's nodes: broadcast with
-`--slow`, and `--resume` after a partial broadcast.
+hub's implementation, and the zap, the basket builder and `MintRequests` are each built for one factory. Indexes of a
+deployed build stay where they are and are not moved. The keeper's executor is built for one factory and one
+`MintRequests` too, so it is deployed again, and the app and its backend are pointed at the new addresses.
+
+`script/testnet/deploy-testnets.sh` runs every step, on Sepolia, Base Sepolia or both, from the repository root. It
+asks once for the password of the deployer's keystore and passes it to `forge` and `cast` through a file only its
+owner can read, removed when the run ends. On Base Sepolia it builds the market first, bridging 0.1 ETH from Sepolia
+when the deployer holds less than 0.07 there; on Sepolia it reuses the market above. It then deploys the contracts,
+lists the tokens, approves the creators, and writes `deployments/<chain>.json`.
 
 ```bash
-export SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
-DEPLOYER=$(cast wallet address --account sepolia-deployer)
-
-# 1. tokens and priced pools, then liquidity in a later block: 0.3 WETH in the tUSDC pool, 0.1 in each other
-MARKET_MODE=create forge script script/testnet/SetupTestMarket.s.sol --rpc-url sepolia --account sepolia-deployer --sender $DEPLOYER --broadcast
-MARKET_MODE=seed MARKET_TOKENS=<logged by create> forge script script/testnet/SetupTestMarket.s.sol --rpc-url sepolia --account sepolia-deployer --sender $DEPLOYER --broadcast
-
-# 2. WeightedMath, the factory (which deploys the WeightedHub implementation), the zap, the basket builder and
-#    MintRequests; USDT is any second 6-decimal test token, a FaucetToken for instance (tUSDT above)
-OWNER=<Safe> GUARDIAN=<guardian> UNIVERSAL_ROUTER=0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b \
-  USDC=<tUSDC logged by create> USDT=<a second test stablecoin> \
-  forge script script/DeployWeighted.s.sol --rpc-url sepolia --account sepolia-deployer --sender $DEPLOYER --broadcast \
-  --gas-estimate-multiplier 900
-
-# 3. print the listings and sign them as one batch in the Safe app; they are in force once it executes
-V5_MODE=safe V5_FACTORY=<factory> V5_WHITELIST=<logged by create> V5_LIST=all \
-  V5_USDC=<tUSDC logged by create> V5_USDT=<the second test stablecoin> \
-  forge script script/ConfigureWeighted.s.sol --rpc-url sepolia
-
-# 4. the owner approves each wallet that creates indexes, signed in the Safe app; nobody can create one before
-cast calldata "setApprovedCreator(address,bool)" <wallet> true
-cast call <factory> "isApprovedCreator(address)(bool)" <wallet> --rpc-url $SEPOLIA_RPC_URL
+bash script/testnet/deploy-testnets.sh all            # or sepolia, or base-sepolia
+# a run cut short after its listings: skip the market, the deployment and the listings on that chain
+RESUME_CHAINS=sepolia bash script/testnet/deploy-testnets.sh all
+# a rehearsal on an anvil fork, the deployer impersonated
+REHEARSAL=1 RPC_URL=http://127.0.0.1:<port> bash script/testnet/deploy-testnets.sh sepolia
 ```
 
-Add `--verify` with `ETHERSCAN_API_KEY` set to verify the contracts, so testers can call `drip()` from Etherscan.
-`USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. Timing is mainnet's: a listing is in force at once,
-and a rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice
-and a 4-hour auction, as on mainnet, opened only by the owner or the guardian with a quote; a fill names its units and
-is held to that quote. The test pools are shallow and nobody arbitrages them, so zap prices on this market say nothing
-about mainnet. `test/fork/WeightedExecutorV3.sol` fills auctions through SwapRouter02; it is a test fixture without
-slippage limits, so never fund it on mainnet.
+The deployer is an EIP-7702 delegated account, whose gapped nonces Sepolia's nodes refuse, so every broadcast is
+`--slow`. Public RPCs balance over nodes that can lag a block behind the deployer's last transaction and refuse the
+next one ("nonce too low", or "in-flight transaction limit reached for delegated accounts") even when it lands: the
+script therefore judges a `cast send` by the chain's state, an approval read back or the bridge's 0.1 ETH gone from
+the Sepolia balance, and sends again only while that state is unchanged. An owner that is a Safe signs the listings
+and approvals instead: `V5_MODE=safe` prints the listings as calldata, and
+`cast calldata "setApprovedCreator(address,bool)" <wallet> true` each approval.
+
+Add `--verify` with `ETHERSCAN_API_KEY` set to verify the contracts, so testers can call `drip()` from a block explorer.
+`USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. `test/fork/WeightedExecutorV3.sol`
+fills auctions through SwapRouter02; it is a test fixture without slippage limits, so never fund it on mainnet.
 
 ### The keeper on Sepolia
 
-The keeper of this branch serves no index of Sepolia's current deployment: it checks at startup that the hub's storage
-is laid out as this build's (`HUB_SLOTS`), and the hub of `5b7635f` keeps `restartAllowedAt` where this build keeps its
-quote. No keeper executor is deployed for that factory. Once this build is deployed there, the keeper (`keeper/`) runs
-on Sepolia with `CHAIN_ID=11155111`, which takes the market of the table above, with an executor deployed for the new
-factory and `MintRequests` as below. `FILL_AUCTIONS=0` serves requests only; no auction fill has been tried on Sepolia.
+No keeper executor is deployed on either testnet yet. The keeper checks at startup that the hub's storage is laid out
+as this build's (`HUB_SLOTS`), so it serves the deployment of `a2bb0ab` and none of the earlier ones. It runs on
+Sepolia with `CHAIN_ID=11155111`, which takes the market of the table above, with an executor deployed for the factory
+and `MintRequests` as below; the keeper has no Base Sepolia preset. `FILL_AUCTIONS=0` serves requests only; no auction fill has been tried on Sepolia.
 A request fill values the basket at the keeper's own prices, off chain: Hermes' prices, each kept only where Sepolia's
 Pyth contract confirms the signed update that carries it, so the keeper needs `PYTH_API_KEY`. The stand-ins are priced
 at the real coins' feeds, and the backend's market maker keeps the test pools at those prices. A request fill valued

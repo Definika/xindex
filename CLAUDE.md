@@ -50,8 +50,8 @@ owner's and guardian's Safes, whose quotes can refuse a fill, or loosen toward t
 without whom no index rebalances; and the DEXes a leg names. Nothing crosses a chain inside a protocol contract: the app and the fillers bridge. The keeper's
 executor, a filler's, holds no role.
 
-Nothing is deployed on a mainnet. Sepolia runs the oracle-free build of `5b7635f` under a 2-of-3 test Safe
-(`docs/deployment.md`); this branch's build is not deployed there.
+Nothing is deployed on a mainnet. Sepolia and Base Sepolia run this build, from `a2bb0ab`, owned by the deployer's key
+with an externally owned guardian; `deployments/` records the addresses and `docs/deployment.md` describes them.
 
 ## Where it stands
 
@@ -73,8 +73,8 @@ Before any mainnet:
   transaction per index; and monitors on `RebalanceQuoted`.
 - A Hermes plan for the keeper, whose own prices are Pyth's: no contract needs one.
 - On each chain: the owner Safe and the guardian's Safe, and the approved creators.
-- A Sepolia deployment of this build, and the app moved to it: `createAndIssue`, the weights interface,
-  `localRoute`, both pauses, and starts that are the roles' alone.
+- The app moved to the testnet deployments of this build: `createAndIssue`, the weights interface, `localRoute`,
+  both pauses, `listToken`, and starts that are the roles' alone; and the keeper's executor deployed on them.
 - Runs on an archive node: `WeightedHub.fork`'s two whole-list tests, `CheckToken.fork` and the keeper's end-to-end
   test, which outrun a public node's window.
 - The 26 attestations and RAY's update; the platform's fee policy (its fee, the referrer's share, its streaming rate,
@@ -153,8 +153,9 @@ wallets that create indexes (`setApprovedCreator`), and nobody can create one be
 listing; `V5_WHITELIST=default` is the first four coins and `V5_WHITELIST=wide` the rest, 414 in all, on Ethereum;
 `V5_WHITELIST=bnb` is BNB Chain's 366 and `V5_WHITELIST=base` Base's 500. On chains 1, 56 and 8453 the deploy script resolves the router and the
 stablecoins from that chain's address book and refuses any other address
-(`DeployChecks.isPinnedChain`). Sepolia first needs its test market from
-`script/testnet/SetupTestMarket.s.sol`.
+(`DeployChecks.isPinnedChain`). The testnets, Sepolia and Base Sepolia, are deployed by
+`script/testnet/deploy-testnets.sh`, which builds Base Sepolia's test market with `script/testnet/SetupTestMarket.s.sol`
+first.
 
 ## Definition of done for any change
 

@@ -14,6 +14,8 @@
 # Then on both: DeployWeighted, the listings (in force at once), and the approved creators.
 #
 # REHEARSAL=1 RPC_URL=http://127.0.0.1:<port> runs it against an anvil fork, the deployer unlocked.
+# RESUME_CHAINS="sepolia" (or base-sepolia, or both) skips the market, the deployment and the listings on those chains,
+# reading them from the latest broadcast record, and runs what follows: for a run cut short after its listings.
 set -euo pipefail
 
 CHAIN=${1:?usage: deploy-testnets.sh all|sepolia|base-sepolia}
@@ -33,6 +35,23 @@ ask_password() {
   printf '%s' "$PW" > "$XINDEX_PWFILE"
   unset PW
   export XINDEX_PWFILE
+}
+
+# Sends a transaction until `check`, a command, holds. The chain's state decides, not the node's answer: a public RPC
+# balances over nodes that lag a block and refuse what another node already took ("nonce too low", or, for a delegated
+# account, "in-flight transaction limit reached"), so a refusal can come back for a transaction that lands.
+send_until() {
+  local check=$1 out
+  shift
+  for _ in 1 2 3 4 5; do
+    eval "$check" && return 0
+    out=$(cast send "$@" 2>&1) || echo "  the node answered: $(echo "$out" | tail -1); reading the chain"
+    for _ in $(seq 1 20); do
+      eval "$check" && return 0
+      sleep 6
+    done
+  done
+  eval "$check"
 }
 
 if [ "$CHAIN" = all ]; then
@@ -84,8 +103,12 @@ if [ "$CHAIN" = base-sepolia ] && [ "${REHEARSAL:-}" != 1 ]; then
   BAL=$(cast balance "$DEPLOYER" --rpc-url "$RPC")
   if [ "$BAL" -lt "$NEED" ]; then
     echo "== 0. Bridging 0.1 ETH from Sepolia to Base Sepolia"
-    cast send "$BASE_BRIDGE" "depositETHTo(address,uint32,bytes)" "$DEPLOYER" 200000 0x --value 0.1ether \
-      --rpc-url "$SEPOLIA_RPC" "${CAUTH[@]}" > /dev/null
+    # The deposit counts once the deployer's Sepolia balance has fallen by the 0.1 ETH it sends.
+    L1_BEFORE=$(cast balance "$DEPLOYER" --rpc-url "$SEPOLIA_RPC")
+    L1_AFTER=$((L1_BEFORE - 100000000000000000))
+    send_until '[ "$(cast balance "$DEPLOYER" --rpc-url "$SEPOLIA_RPC")" -le "$L1_AFTER" ]' \
+      "$BASE_BRIDGE" "depositETHTo(address,uint32,bytes)" "$DEPLOYER" 200000 0x --value 0.1ether \
+      --rpc-url "$SEPOLIA_RPC" "${CAUTH[@]}" || { echo "the deposit did not land on Sepolia" >&2; exit 1; }
     for _ in $(seq 1 90); do
       sleep 10
       BAL=$(cast balance "$DEPLOYER" --rpc-url "$RPC")
@@ -102,7 +125,20 @@ returned() {
     "broadcast/$1/$CHAIN_ID/run-latest.json" "$2"
 }
 
-if [ "$CHAIN" = base-sepolia ]; then
+RESUME=false
+case " ${RESUME_CHAINS:-} " in *" $CHAIN "*) RESUME=true ;; esac
+
+if [ "$RESUME" = true ]; then
+  echo "== 1-4. Resuming: the market, the deployment and the listings of the latest broadcast"
+  FACTORY=$(returned DeployWeighted.s.sol factory)
+  ZAP=$(returned DeployWeighted.s.sol zap)
+  BUILDER=$(returned DeployWeighted.s.sol builder)
+  REQUESTS=$(returned DeployWeighted.s.sol requests)
+  [ "$(cast codesize "$FACTORY" --rpc-url "$RPC")" -gt 0 ] || { echo "no factory at $FACTORY on $CHAIN" >&2; exit 1; }
+  USDC=$(cast call "$ZAP" "USDC()(address)" --rpc-url "$RPC")
+  USDT=$(cast call "$ZAP" "USDT()(address)" --rpc-url "$RPC")
+  WHITELIST=$(cast call "$FACTORY" "whitelistedTokens()(address[])" --rpc-url "$RPC" | tr -d '[] ')
+elif [ "$CHAIN" = base-sepolia ]; then
   echo "== 1. Test market: tokens and priced pools"
   MARKET_MODE=create forge script script/testnet/SetupTestMarket.s.sol --rpc-url "$RPC" "${AUTH[@]}" \
     --broadcast "${EXTRA[@]}"
@@ -118,22 +154,39 @@ else
   WHITELIST="0x656C9999ad6092F813996C30a2dbe89Ff2F670A9,$WETH,0xC02F993785FC45cF48bF61c24DCbB11F9085A4E4,0xc34fE6c23897ae506368cF3acb0Db96d6D63Bf85"
 fi
 
-echo "== 3. WeightedMath, the factory and its hub implementation, the zap, the basket builder, MintRequests"
-OWNER=$DEPLOYER GUARDIAN=$GUARDIAN UNIVERSAL_ROUTER=$ROUTER USDC=$USDC USDT=$USDT \
-  forge script script/DeployWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
-FACTORY=$(returned DeployWeighted.s.sol factory)
-ZAP=$(returned DeployWeighted.s.sol zap)
-BUILDER=$(returned DeployWeighted.s.sol builder)
-REQUESTS=$(returned DeployWeighted.s.sol requests)
+if [ "$RESUME" = false ]; then
+  echo "== 3. WeightedMath, the factory and its hub implementation, the zap, the basket builder, MintRequests"
+  OWNER=$DEPLOYER GUARDIAN=$GUARDIAN UNIVERSAL_ROUTER=$ROUTER USDC=$USDC USDT=$USDT \
+    forge script script/DeployWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+  FACTORY=$(returned DeployWeighted.s.sol factory)
+  ZAP=$(returned DeployWeighted.s.sol zap)
+  BUILDER=$(returned DeployWeighted.s.sol builder)
+  REQUESTS=$(returned DeployWeighted.s.sol requests)
 
-echo "== 4. Listings, in force at once"
-V5_MODE=list V5_FACTORY=$FACTORY V5_WHITELIST="$WHITELIST" V5_LIST=all V5_USDC=$USDC V5_USDT=$USDT \
-  forge script script/ConfigureWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+  echo "== 4. Listings, in force at once"
+  V5_MODE=list V5_FACTORY=$FACTORY V5_WHITELIST="$WHITELIST" V5_LIST=all V5_USDC=$USDC V5_USDT=$USDT \
+    forge script script/ConfigureWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
+fi
 
 echo "== 5. Approved creators"
+approved() { [ "$(cast call "$FACTORY" "isApprovedCreator(address)(bool)" "$1" --rpc-url "$RPC")" = true ]; }
 for c in "${CREATORS[@]}"; do
-  cast send "$FACTORY" "setApprovedCreator(address,bool)" "$c" true --rpc-url "$RPC" "${CAUTH[@]}" > /dev/null
-  echo "  $c: $(cast call "$FACTORY" "isApprovedCreator(address)(bool)" "$c" --rpc-url "$RPC")"
+  if approved "$c"; then
+    echo "  $c: already approved"
+    continue
+  fi
+  send_until "approved $c" "$FACTORY" "setApprovedCreator(address,bool)" "$c" true --rpc-url "$RPC" "${CAUTH[@]}" \
+    || { echo "$c is not approved: run again with RESUME_CHAINS=$CHAIN" >&2; exit 1; }
+done
+# Read each back, giving a lagging node time to catch up; approving twice is harmless.
+for c in "${CREATORS[@]}"; do
+  ok=false
+  for _ in 1 2 3 4 5 6; do
+    if approved "$c"; then ok=true; break; fi
+    sleep 5
+  done
+  echo "  $c: approved $ok"
+  [ "$ok" = true ] || { echo "$c is not approved: run again with RESUME_CHAINS=$CHAIN" >&2; exit 1; }
 done
 
 OUT="${OUT_DIR:-deployments}/$CHAIN.json"
