@@ -208,7 +208,11 @@ that lists, approves creators and posts each rebalance's quote, and the guardian
 guardian a Safe of at least two; the deploy script holds those rules on chains 1, 56 and 8453 only. Every listed token
 is in force, and the approved creators on both chains are the deployer and the three signers of the earlier test Safe
 (`0x04d2BfB35a3df0FeEAfb238262881CF33C7676D3`, `0x8F20709e988e7976c4Fc5114c8A81a3318F8dE71`,
-`0xF6977857aFc5e8f05279745dFF87295e45449722`), so each of them can create an index at once. Timing is mainnet's: a
+`0xF6977857aFc5e8f05279745dFF87295e45449722`), so each of them can create an index at once. Any other wallet creates
+through `OpenCreator` (`script/testnet/OpenCreator.sol`), which the owner approves as a creator and the record names
+as `openCreator`: it creates the index and offers the caller its creator role, which the caller takes with the
+factory's `acceptCreator(index)`; until then the relay is the creator. Its constructor refuses every chain but
+Sepolia, Base Sepolia and a local one, so a mainnet keeps creation to the wallets its owner approves. Timing is mainnet's: a
 rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice and a
 4-hour auction, opened only by the owner or the guardian with a quote.
 
@@ -319,7 +323,8 @@ deployed build stay where they are and are not moved. The keeper's executor is b
 asks once for the password of the deployer's keystore and passes it to `forge` and `cast` through a file only its
 owner can read, removed when the run ends. On Base Sepolia it builds the market first, bridging 0.1 ETH from Sepolia
 when the deployer holds less than 0.07 there; on Sepolia it reuses the market above. It then deploys the contracts,
-lists the tokens, approves the creators, and writes `deployments/<chain>.json`.
+lists the tokens, approves the creators, deploys and approves `OpenCreator`, and writes `deployments/<chain>.json`. A
+resumed run keeps the build the record names and adds whichever of those last steps is missing.
 
 ```bash
 bash script/testnet/deploy-testnets.sh all            # or sepolia, or base-sepolia

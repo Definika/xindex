@@ -4349,5 +4349,31 @@
       }
     ],
     "runner": "node"
+  },
+  {
+    "id": "OC1",
+    "what": "the open-creation relay deploys on a mainnet",
+    "origin": "script/testnet/OpenCreator.sol: any wallet creates on a test network",
+    "file": "script/testnet/OpenCreator.sol",
+    "test": "test/OpenCreator.t.sol",
+    "edits": [
+      {
+        "old": "        if (block.chainid != 11_155_111 && block.chainid != 84_532 && block.chainid != 31_337) {",
+        "new": "        if (block.chainid == 0) {"
+      }
+    ]
+  },
+  {
+    "id": "OC2",
+    "what": "the relay keeps the creator role instead of offering it to the caller",
+    "origin": "script/testnet/OpenCreator.sol: any wallet creates on a test network",
+    "file": "script/testnet/OpenCreator.sol",
+    "test": "test/OpenCreator.t.sol",
+    "edits": [
+      {
+        "old": "        FACTORY.transferCreator(index, msg.sender);\n",
+        "new": ""
+      }
+    ]
   }
 ]

@@ -11,7 +11,9 @@
 #
 # Base Sepolia: builds the test market first (tokens, pools, liquidity), then deploys.
 # Sepolia: reuses the test market already there (tUSDC, tUSDT, tWBTC, tLINK, tUNI and their pools).
-# Then on both: DeployWeighted, the listings (in force at once), and the approved creators.
+# Then on both: DeployWeighted, the listings (in force at once), the approved creators, and OpenCreator, which the
+# owner approves so that any wallet creates through it (script/testnet/OpenCreator.sol): a test network's creation is
+# open to all, a mainnet's to the wallets the owner approves alone.
 #
 # REHEARSAL=1 RPC_URL=http://127.0.0.1:<port> runs it against an anvil fork, the deployer unlocked.
 # RESUME_CHAINS="sepolia" (or base-sepolia, or both) skips the market, the deployment and the listings on those chains,
@@ -127,6 +129,12 @@ returned() {
 
 RESUME=false
 case " ${RESUME_CHAINS:-} " in *" $CHAIN "*) RESUME=true ;; esac
+OUT="${OUT_DIR:-deployments}/$CHAIN.json"
+# A field of this chain's existing record, or nothing.
+recorded() { [ -f "$OUT" ] && python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$OUT" "$1"; }
+# The build deployed: this commit, or on a resumed run the one the record already names.
+COMMIT=$(git rev-parse --short HEAD)
+if [ "$RESUME" = true ] && [ -n "$(recorded commit)" ]; then COMMIT=$(recorded commit); fi
 
 if [ "$RESUME" = true ]; then
   echo "== 1-4. Resuming: the market, the deployment and the listings of the latest broadcast"
@@ -189,13 +197,34 @@ for c in "${CREATORS[@]}"; do
   [ "$ok" = true ] || { echo "$c is not approved: run again with RESUME_CHAINS=$CHAIN" >&2; exit 1; }
 done
 
-OUT="${OUT_DIR:-deployments}/$CHAIN.json"
+echo "== 6. OpenCreator: any wallet creates through it"
+OPEN=$(recorded openCreator)
+same() { [ "$(echo "$1" | tr 'A-F' 'a-f')" = "$(echo "$2" | tr 'A-F' 'a-f')" ]; }
+if [ -n "$OPEN" ] && same "$(cast call "$OPEN" "FACTORY()(address)" --rpc-url "$RPC" 2>/dev/null)" "$FACTORY"; then
+  echo "  deployed at $OPEN"
+else
+  # Created at the deployer's next nonce; the chain's code there, not the node's answer, says it landed.
+  OPEN=$(cast compute-address "$DEPLOYER" --nonce "$(cast nonce "$DEPLOYER" --rpc-url "$RPC")" | awk '{print $NF}')
+  CODE="$(forge inspect script/testnet/OpenCreator.sol:OpenCreator bytecode)$(cast abi-encode "constructor(address)" "$FACTORY" | cut -c3-)"
+  # cast's --create is a subcommand: the options go before it.
+  send_until "[ \"\$(cast codesize $OPEN --rpc-url $RPC)\" -gt 0 ]" --rpc-url "$RPC" "${CAUTH[@]}" --create "$CODE" \
+    || { echo "OpenCreator did not land at $OPEN: run again with RESUME_CHAINS=$CHAIN" >&2; exit 1; }
+  echo "  deployed at $OPEN"
+fi
+if approved "$OPEN"; then
+  echo "  already approved"
+else
+  send_until "approved $OPEN" "$FACTORY" "setApprovedCreator(address,bool)" "$OPEN" true --rpc-url "$RPC" "${CAUTH[@]}" \
+    || { echo "OpenCreator is not approved: run again with RESUME_CHAINS=$CHAIN" >&2; exit 1; }
+  echo "  approved"
+fi
+
 mkdir -p "$(dirname "$OUT")"
 python3 -I - "$OUT" <<EOF
 import json, sys
 json.dump({
-  "chain": "$CHAIN", "chainId": $CHAIN_ID, "commit": "$(git rev-parse --short HEAD)",
-  "factory": "$FACTORY", "zap": "$ZAP", "basketBuilder": "$BUILDER", "mintRequests": "$REQUESTS",
+  "chain": "$CHAIN", "chainId": $CHAIN_ID, "commit": "$COMMIT",
+  "factory": "$FACTORY", "zap": "$ZAP", "basketBuilder": "$BUILDER", "mintRequests": "$REQUESTS", "openCreator": "$OPEN",
   "owner": "$DEPLOYER", "guardian": "$GUARDIAN", "universalRouter": "$ROUTER", "weth": "$WETH",
   "usdc": "$USDC", "usdt": "$USDT", "components": "$WHITELIST".split(","),
 }, open(sys.argv[1], "w"), indent=2)

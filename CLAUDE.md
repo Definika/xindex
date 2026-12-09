@@ -364,7 +364,7 @@ forked repository gets no secrets, so its fork suites skip, and a maintainer re-
 ## Layout
 
 `ls` and each file's header comments show what lives where, and README.md's Repository structure gives the tour. Two things
-the tree does not say: `script/testnet/` (the Sepolia test market) never deploys to a mainnet; and `keeper/` is the keeper bot with its executor contract, a Foundry project of
+the tree does not say: `script/testnet/` (the test markets and the open-creation relay) never deploys to a mainnet; and `keeper/` is the keeper bot with its executor contract, a Foundry project of
 its own with its own tests (`keeper/README.md`): it starts and fills auctions, fills `MintRequests` requests at their
 limits, serves coins without a Uniswap route from the executor's stock, and holds no role in the
 protocol. Anyone may run one; its key is the keeper's own hot key, never
@@ -972,6 +972,12 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   weights. Since every start is the roles' and quoted, a creator can no longer drain such an index through its own
   auctions, but the gate stays, as said to the owner before that build; reopening it is the owner's call. It makes the team the
   issuer and gatekeeper of every index, which counsel's reading must cover.
+- **On the test networks anyone creates** (the owner's call of 2026-12-09: "for testnet version lets let anyone create
+  index when they come in our website"). The factory is unchanged and keeps its gate: its owner approves one relay,
+  `script/testnet/OpenCreator.sol`, which any wallet creates through and which offers the caller the creator role in
+  the same call (`acceptCreator` takes it). Its constructor refuses every chain but Sepolia, Base Sepolia and a local
+  one, the app's startup check refuses a relay on chains 1, 56 and 8453, and a mainnet keeps the rule above. Faucet
+  tokens are worth nothing, so an index made off its weights there takes nothing of value.
 - **Creating is buying.** `createAndIssue` creates an index and issues its first shares in one call, the basket pulled
   from the creator. Paying for a creation in USDC or USDT is the app's to compose, with no new contract.
 - **Custom percentages, fixed coins.** Creators choose each coin and its weight. The coins never change: a new list is a
