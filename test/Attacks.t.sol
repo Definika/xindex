@@ -345,7 +345,7 @@ contract AttacksTest is WeightedTest {
         factory.setApprovedCreator(thief, true);
         factory.pauseMinting(address(0));
         factory.proposeGuardian(thief);
-        factory.proposeListing(address(planted));
+        factory.listToken(address(planted));
         factory.transferOwnership(thief);
         vm.stopPrank();
         vm.prank(thief);
@@ -360,7 +360,6 @@ contract AttacksTest is WeightedTest {
         // Every timelock runs out, and the thief holds all three roles.
         vm.warp(block.timestamp + factory.GUARDIAN_DELAY());
         factory.executeGuardianChange();
-        factory.executeListing(address(planted));
         factory.executeWeights(address(index));
         assertEq(factory.owner(), thief);
         assertEq(factory.guardian(), thief);
@@ -725,14 +724,14 @@ contract AttacksTest is WeightedTest {
         assertEq(factory.creatorOf(address(index)), creator);
     }
 
-    /// @dev Every state-changing function of the factory, as a stranger calls it. The three that anyone may call
+    /// @dev Every state-changing function of the factory, as a stranger calls it. The two that anyone may call
     ///      execute a proposal only a role can make, and none is pending.
     function _factoryDoors() internal view returns (Door[] memory doors) {
         address target = address(index);
         IWeightedIndexFactory.ComponentSpec[] memory specs = _defaultSpecs();
         bytes4 unauthorized = IXindexErrors.Unauthorized.selector;
         bytes4 notApproved = IWeightedIndexFactory.CreatorNotApproved.selector;
-        doors = new Door[](22);
+        doors = new Door[](20);
         doors[0] = Door(abi.encodeCall(factory.setApprovedCreator, (stranger, true)), NOT_OWNER);
         doors[1] = Door(abi.encodeCall(factory.transferCreator, (target, stranger)), unauthorized);
         doors[2] = Door(abi.encodeCall(factory.acceptCreator, (target)), unauthorized);
@@ -745,25 +744,21 @@ contract AttacksTest is WeightedTest {
         doors[9] = Door(
             abi.encodeCall(factory.createAndIssue, ("Mine", "MINE", specs, _params(), 1e18, stranger)), notApproved
         );
-        doors[10] = Door(abi.encodeCall(factory.proposeListing, (address(usdc))), NOT_OWNER);
-        doors[11] = Door(abi.encodeCall(factory.cancelListing, (address(usdc))), unauthorized);
-        doors[12] = Door(
-            abi.encodeCall(factory.executeListing, (address(usdc))), IWeightedIndexFactory.NoPendingListing.selector
-        );
-        doors[13] = Door(abi.encodeCall(factory.delist, (address(eth))), unauthorized);
-        doors[14] = Door(abi.encodeCall(factory.proposeWeights, (target, _three(9998, 1, 1))), unauthorized);
-        doors[15] = Door(abi.encodeCall(factory.cancelWeights, (target)), unauthorized);
-        doors[16] =
+        doors[10] = Door(abi.encodeCall(factory.listToken, (address(usdc))), NOT_OWNER);
+        doors[11] = Door(abi.encodeCall(factory.delist, (address(eth))), unauthorized);
+        doors[12] = Door(abi.encodeCall(factory.proposeWeights, (target, _three(9998, 1, 1))), unauthorized);
+        doors[13] = Door(abi.encodeCall(factory.cancelWeights, (target)), unauthorized);
+        doors[14] =
             Door(abi.encodeCall(factory.executeWeights, (target)), IWeightedIndexFactory.NoPendingWeights.selector);
-        doors[17] = Door(abi.encodeCall(factory.proposeGuardian, (stranger)), NOT_OWNER);
-        doors[18] = Door(
+        doors[15] = Door(abi.encodeCall(factory.proposeGuardian, (stranger)), NOT_OWNER);
+        doors[16] = Door(
             abi.encodeCall(factory.cancelGuardianChange, ()), IWeightedIndexFactory.NoPendingGuardianChange.selector
         );
-        doors[19] = Door(
+        doors[17] = Door(
             abi.encodeCall(factory.executeGuardianChange, ()), IWeightedIndexFactory.NoPendingGuardianChange.selector
         );
-        doors[20] = Door(abi.encodeCall(factory.transferOwnership, (stranger)), NOT_OWNER);
-        doors[21] = Door(abi.encodeCall(factory.acceptOwnership, ()), NOT_OWNER);
+        doors[18] = Door(abi.encodeCall(factory.transferOwnership, (stranger)), NOT_OWNER);
+        doors[19] = Door(abi.encodeCall(factory.acceptOwnership, ()), NOT_OWNER);
     }
 
     /// @dev Every state-changing function of an index but the two anyone may call for itself, as a stranger with no

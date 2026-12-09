@@ -112,11 +112,7 @@ abstract contract ChainForkTest is Test {
         (address[2] memory coins, uint256[2] memory units) = _basket();
         vm.startPrank(execOwner);
         for (uint256 i = 0; i < 2; ++i) {
-            factory.proposeListing(coins[i]);
-        }
-        vm.warp(block.timestamp + factory.LISTING_DELAY() + 1);
-        for (uint256 i = 0; i < 2; ++i) {
-            factory.executeListing(coins[i]);
+            factory.listToken(coins[i]);
         }
         factory.setApprovedCreator(creator, true);
         executor.setRequestUsdcAllowance(type(uint256).max);

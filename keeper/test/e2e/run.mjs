@@ -296,11 +296,8 @@ const factoryHash = await wallet.deployContract({
   chain,
 });
 const factory = (await receiptOf(factoryHash)).contractAddress;
-// Every coin is listed, behind LISTING_DELAY.
-for (const c of Object.values(T)) await send(owner, factory, FACTORY.abi, "proposeListing", [c.a]);
-await test.setNextBlockTimestamp({ timestamp: (await now()) + 2n * 86_400n + 1n });
-await test.mine({ blocks: 1 });
-for (const c of Object.values(T)) await send(owner, factory, FACTORY.abi, "executeListing", [c.a]);
+// Every coin is listed, at once, by the owner.
+for (const c of Object.values(T)) await send(owner, factory, FACTORY.abi, "listToken", [c.a]);
 await send(owner, factory, FACTORY.abi, "setApprovedCreator", [creator, true]);
 
 /// The units of `coins` at `weights` (bps) for a share worth `value` dollars, at the test's prices.

@@ -63,136 +63,48 @@ contract WeightedIndexFactoryTest is WeightedTest {
     // Listings
     // ---------------------------------------------------------------------
 
-    function test_proposeListingRecordsTheDecimals() public {
-        vm.expectEmit(address(factory));
-        emit IWeightedIndexFactory.ListingProposed(address(btc), block.timestamp + 2 days, 8);
-        vm.prank(owner);
-        factory.proposeListing(address(btc));
-
-        assertEq(factory.listingEta(address(btc)), block.timestamp + 2 days);
-        assertTrue(factory.listingPending(address(btc)));
-        assertFalse(factory.isWhitelisted(address(btc)));
-        assertEq(factory.decimalsOf(address(btc)), 0, "nothing in force before execution");
-    }
-
-    function test_proposeListingIsOwnerOnly() public {
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, guardian));
-        vm.prank(guardian);
-        factory.proposeListing(address(eth));
-    }
-
-    function test_proposeListingRefusesAnAccountWithoutCode() public {
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NotAContract.selector, alice));
-        vm.prank(owner);
-        factory.proposeListing(alice);
-    }
-
-    function test_proposeListingRefusesMoreThan18Decimals() public {
-        MockERC20 wide = new MockERC20("Wide", "WIDE", 19);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.InvalidDecimals.selector, address(wide), 19));
-        vm.prank(owner);
-        factory.proposeListing(address(wide));
-    }
-
-    function test_proposeListingRefusesAListedToken() public {
-        _list(address(eth));
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.AlreadyListed.selector, address(eth)));
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-    }
-
-    function test_proposeListingRefusesALiveListingButNotAnExpiredOne() public {
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-        uint256 eta = factory.listingEta(address(eth));
-
-        vm.warp(eta + factory.PROPOSAL_WINDOW());
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.ListingPending.selector, address(eth), eta));
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-
-        vm.warp(eta + factory.PROPOSAL_WINDOW() + 1);
-        assertFalse(factory.listingPending(address(eth)));
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-        assertEq(
-            factory.listingEta(address(eth)), block.timestamp + 2 days, "the new proposal replaced the expired one"
-        );
-    }
-
-    function test_executeListingPutsTheDecimalsInForce() public {
-        vm.prank(owner);
-        factory.proposeListing(address(usd));
-        vm.warp(block.timestamp + 2 days);
-
+    function test_listTokenListsAtOnceWithItsDecimals() public {
         vm.expectEmit(address(factory));
         emit IWeightedIndexFactory.TokenDecimalsSet(address(usd), 6);
         vm.expectEmit(address(factory));
         emit IWeightedIndexFactory.TokenWhitelisted(address(usd), true);
-        vm.prank(stranger);
-        factory.executeListing(address(usd));
+        vm.prank(owner);
+        factory.listToken(address(usd));
 
         assertTrue(factory.isWhitelisted(address(usd)));
         assertEq(factory.decimalsOf(address(usd)), 6);
-        assertEq(factory.listingEta(address(usd)), 0);
         assertEq(factory.whitelistedTokens().length, 1);
+        assertEq(factory.whitelistedTokens()[0], address(usd));
     }
 
-    function test_executeListingKeepsTheDecimalsReadAtProposal() public {
-        vm.prank(owner);
-        factory.proposeListing(address(usd));
-        usd.setDecimals(18);
-        vm.warp(block.timestamp + 2 days);
-        factory.executeListing(address(usd));
-        assertEq(factory.decimalsOf(address(usd)), 6, "the proposal's figure, which the delay showed in public");
-    }
-
-    function test_executeListingChecksItsWindow() public {
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NoPendingListing.selector, address(eth)));
-        factory.executeListing(address(eth));
-
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-        uint256 eta = factory.listingEta(address(eth));
-
-        vm.warp(eta - 1);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.ListingNotReady.selector, address(eth), eta));
-        factory.executeListing(address(eth));
-
-        vm.warp(eta + factory.PROPOSAL_WINDOW() + 1);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IWeightedIndexFactory.ListingExpired.selector, address(eth), eta + factory.PROPOSAL_WINDOW()
-            )
-        );
-        factory.executeListing(address(eth));
-    }
-
-    function test_executeListingOnTheLastSecondOfItsWindow() public {
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-        vm.warp(factory.listingEta(address(eth)) + factory.PROPOSAL_WINDOW());
-        factory.executeListing(address(eth));
-        assertTrue(factory.isWhitelisted(address(eth)));
-    }
-
-    function test_cancelListing() public {
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-
-        vm.expectRevert(abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger));
-        vm.prank(stranger);
-        factory.cancelListing(address(eth));
-
-        vm.expectEmit(address(factory));
-        emit IWeightedIndexFactory.ListingCancelled(address(eth));
+    function test_listTokenIsOwnerOnly() public {
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, guardian));
         vm.prank(guardian);
-        factory.cancelListing(address(eth));
-        assertEq(factory.listingEta(address(eth)), 0);
+        factory.listToken(address(eth));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
+        vm.prank(stranger);
+        factory.listToken(address(eth));
+        assertFalse(factory.isWhitelisted(address(eth)));
+    }
 
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NoPendingListing.selector, address(eth)));
+    function test_listTokenRefusesAnAccountWithoutCode() public {
+        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NotAContract.selector, alice));
         vm.prank(owner);
-        factory.cancelListing(address(eth));
+        factory.listToken(alice);
+    }
+
+    function test_listTokenRefusesMoreThan18Decimals() public {
+        MockERC20 wide = new MockERC20("Wide", "WIDE", 19);
+        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.InvalidDecimals.selector, address(wide), 19));
+        vm.prank(owner);
+        factory.listToken(address(wide));
+    }
+
+    function test_listTokenRefusesAListedToken() public {
+        _list(address(eth));
+        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.AlreadyListed.selector, address(eth)));
+        vm.prank(owner);
+        factory.listToken(address(eth));
     }
 
     function test_delistSwapsTheLastTokenIn() public {
@@ -231,24 +143,6 @@ contract WeightedIndexFactoryTest is WeightedTest {
         vm.prank(guardian);
         factory.delist(address(btc));
         assertEq(factory.whitelistedTokens().length, 0);
-    }
-
-    /// @dev CR-I33. At exactly `listingEta + PROPOSAL_WINDOW` a listing still executes, so the view has to call it
-    ///      pending there, and stop a second later.
-    function test_CRI33_aListingIsPendingAtTheLastMomentItCanExecute() public {
-        vm.prank(owner);
-        factory.proposeListing(address(eth));
-        uint256 deadline = factory.listingEta(address(eth)) + factory.PROPOSAL_WINDOW();
-
-        uint256 snapshot = vm.snapshotState();
-        vm.warp(deadline + 1);
-        assertFalse(factory.listingPending(address(eth)), "a second later it is dead");
-        vm.revertToState(snapshot);
-
-        vm.warp(deadline);
-        assertTrue(factory.listingPending(address(eth)), "the last executable moment is still pending");
-        factory.executeListing(address(eth));
-        assertTrue(factory.isWhitelisted(address(eth)), "and it does execute");
     }
 
     function test_delistChecksTheCallerAndTheToken() public {

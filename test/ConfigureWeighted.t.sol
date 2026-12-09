@@ -1081,7 +1081,7 @@ contract ConfigureWeightedTest is Test {
             (bytes[] memory calls,) = configure.safeCalldata(factory, list, list, _none(), _currencies());
             assertEq(calls.length, 0, "a mint currency is skipped");
         }
-        // The same token under any other address is proposed: the rule, not the token, refused it.
+        // The same token under any other address is listed: the rule, not the token, refused it.
         address twin = makeAddr("twin");
         vm.etch(twin, hex"00");
         vm.mockCall(twin, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
@@ -1104,7 +1104,7 @@ contract ConfigureWeightedTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ScriptLists.DuplicateEntry.selector, address(a)));
         configure.safeCalldata(factory, list, _list(), _none(), _currencies());
         vm.expectRevert(abi.encodeWithSelector(ScriptLists.DuplicateEntry.selector, address(a)));
-        configure.propose(factory, list, _list(), _none(), _currencies());
+        configure.listTokens(factory, list, _list(), _none(), _currencies());
 
         string memory raw = string.concat(vm.toString(address(a)), ",", vm.toString(address(a)));
         vm.expectRevert(abi.encodeWithSelector(ScriptLists.DuplicateEntry.selector, address(a)));
@@ -1124,67 +1124,45 @@ contract ConfigureWeightedTest is Test {
     }
 
     // ---------------------------------------------------------------------
-    // Proposals
+    // Listings
     // ---------------------------------------------------------------------
 
-    /// @dev RT-06: a token never listed gets a proposal only when named in V5_LIST.
+    /// @dev RT-06: a token never listed is listed only when named in V5_LIST.
     function test_RT06_aFirstListingIsProposedOnlyWhenNamed() public {
-        configure.propose(factory, _list(), _none(), _none(), _currencies());
-        assertEq(factory.listingEta(address(a)), 0, "not named, not proposed");
+        configure.listTokens(factory, _list(), _none(), _none(), _currencies());
+        assertFalse(factory.isWhitelisted(address(a)), "not named, not listed");
 
         address[] memory onlyA = new address[](1);
         onlyA[0] = address(a);
-        configure.propose(factory, _list(), onlyA, _none(), _currencies());
-        assertGt(factory.listingEta(address(a)), 0);
-        assertEq(factory.listingEta(address(b)), 0);
+        configure.listTokens(factory, _list(), onlyA, _none(), _currencies());
+        assertTrue(factory.isWhitelisted(address(a)));
+        assertFalse(factory.isWhitelisted(address(b)));
     }
 
-    /// @dev RT-06: a listing the guardian cancelled is not proposed again by a routine run, and a delisted token comes
-    ///      back only when named in V5_RELIST.
+    /// @dev RT-06: a token the guardian delisted is not listed again by a routine run, nor by naming it in V5_LIST: it
+    ///      comes back only when named in V5_RELIST.
     function test_RT06_XA11_aVetoedOrDelistedTokenStaysOutUnlessNamed() public {
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
+        configure.listTokens(factory, _list(), _list(), _none(), _currencies());
+        assertTrue(factory.isWhitelisted(address(a)));
         vm.prank(guardian);
-        factory.cancelListing(address(a));
-        configure.propose(factory, _list(), _none(), _none(), _currencies());
-        assertEq(factory.listingEta(address(a)), 0, "a routine run does not repropose the vetoed listing");
+        factory.delist(address(a));
 
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        configure.execute(factory, _list());
-        assertTrue(factory.isWhitelisted(address(b)));
-        vm.prank(guardian);
-        factory.delist(address(b));
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        assertEq(factory.listingEta(address(b)), 0, "delisted, and only V5_LIST named it");
-        configure.propose(factory, _list(), _none(), _list(), _currencies());
-        assertGt(factory.listingEta(address(b)), 0, "named in V5_RELIST");
-    }
-
-    /// @dev An expired first listing is the owner's own proposal run out, not a veto: a routine run proposes it again,
-    ///      while a cancelled one still waits to be named (RX-39).
-    function test_RX39_anExpiredFirstListingIsProposedAgainButACancelledOneIsNot() public {
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        vm.prank(guardian);
-        factory.cancelListing(address(a));
-        vm.warp(block.timestamp + factory.LISTING_DELAY() + factory.PROPOSAL_WINDOW() + 1);
-        assertFalse(factory.listingPending(address(b)), "b's proposal expired unexecuted");
-
-        configure.propose(factory, _list(), _none(), _none(), _currencies());
-        assertTrue(factory.listingPending(address(b)), "proposed again without V5_LIST");
-        assertEq(factory.listingEta(address(a)), 0, "the cancelled one is not");
+        configure.listTokens(factory, _list(), _none(), _none(), _currencies());
+        assertFalse(factory.isWhitelisted(address(a)), "a routine run does not relist the vetoed token");
+        configure.listTokens(factory, _list(), _list(), _none(), _currencies());
+        assertFalse(factory.isWhitelisted(address(a)), "delisted, and only V5_LIST named it");
+        configure.listTokens(factory, _list(), _none(), _list(), _currencies());
+        assertTrue(factory.isWhitelisted(address(a)), "named in V5_RELIST");
     }
 
     function test_XA40_proposeSkipsWhatThePolicyOrTheFactoryWouldRefuse() public {
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        uint256 eta = factory.listingEta(address(a));
-        // Already pending: skipped, and the proposal stands as it was.
-        vm.warp(block.timestamp + 1);
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        assertEq(factory.listingEta(address(a)), eta);
-        // Listed: skipped.
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        configure.execute(factory, _list());
-        configure.propose(factory, _list(), _list(), _list(), _currencies());
-        assertEq(factory.listingEta(address(a)), 0);
+        configure.listTokens(factory, _list(), _list(), _none(), _currencies());
+        assertEq(factory.whitelistedTokens().length, 2);
+        // Listed: skipped, so a second run lists nothing twice and does not revert AlreadyListed.
+        configure.listTokens(factory, _list(), _list(), _list(), _currencies());
+        assertEq(factory.whitelistedTokens().length, 2);
+        (bytes[] memory calls,) = configure.safeCalldata(factory, _list(), _list(), _list(), _currencies());
+        assertEq(calls.length, 0, "nothing left to list");
 
         // The policy: a mint currency, a token with no code, no decimals, and decimals outside 6 to 18.
         address[] memory odd = new address[](6);
@@ -1194,7 +1172,7 @@ contract ConfigureWeightedTest is Test {
         odd[3] = address(new NoDecimals());
         odd[4] = address(new MockERC20("Five", "FIVE", 5));
         odd[5] = address(new MockERC20("Wide", "WIDE", 19));
-        (bytes[] memory calls,) = configure.safeCalldata(factory, odd, odd, _none(), _currencies());
+        (calls,) = configure.safeCalldata(factory, odd, odd, _none(), _currencies());
         assertEq(calls.length, 0, "the policy skips every one");
     }
 
@@ -1203,78 +1181,36 @@ contract ConfigureWeightedTest is Test {
         address[] memory list = _list();
         address[] memory none = _none();
         vm.expectRevert(abi.encodeWithSelector(ConfigureWeighted.OwnerIsContract.selector, address(configure)));
-        configure.propose(owned, list, list, none, _currencies());
+        configure.listTokens(owned, list, list, none, _currencies());
 
         // A key delegated under EIP-7702 has code but still signs.
         vm.etch(DEFAULT_SENDER, abi.encodePacked(hex"ef0100", address(0x1234)));
-        configure.propose(factory, list, list, none, _currencies());
-        assertGt(factory.listingEta(address(a)), 0);
+        configure.listTokens(factory, list, list, none, _currencies());
+        assertTrue(factory.isWhitelisted(address(a)));
     }
 
-    function test_safeModeLabelsEveryProposal() public view {
+    function test_safeModeLabelsEveryListing() public view {
         (bytes[] memory calls, string[] memory labels) =
             configure.safeCalldata(factory, _list(), _list(), _none(), _currencies());
         assertEq(calls.length, 2);
-        assertEq(calls[0], abi.encodeCall(factory.proposeListing, (address(a))));
-        assertEq(labels[1], string.concat("proposeListing B ", vm.toString(address(b))));
+        assertEq(calls[0], abi.encodeCall(factory.listToken, (address(a))));
+        assertEq(labels[1], string.concat("listToken B ", vm.toString(address(b))));
     }
 
     // ---------------------------------------------------------------------
-    // Execution and status
+    // Status
     // ---------------------------------------------------------------------
-
-    function test_XA06_executeRunsOnlyWhatIsDue() public {
-        configure.execute(factory, _list()); // nothing pending
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        configure.execute(factory, _list()); // not ready
-        assertFalse(factory.isWhitelisted(address(a)));
-
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        address[] memory onlyB = new address[](1);
-        onlyB[0] = address(b);
-        configure.execute(factory, onlyB);
-        assertFalse(factory.isWhitelisted(address(a)), "not in the list this run was given");
-        assertTrue(factory.isWhitelisted(address(b)));
-
-        vm.warp(block.timestamp + factory.PROPOSAL_WINDOW() + 1);
-        configure.execute(factory, _list());
-        assertFalse(factory.isWhitelisted(address(a)), "expired");
-    }
-
-    /// @dev FR-05: executing needs no role. Any account runs what is due, and a listing the guardian cancelled stays
-    ///      cancelled.
-    function test_FR05_executeWorksFromAnyAccountAndNeverReproposesACancelledListing() public {
-        address someoneElse = makeAddr("someone else"); // the broadcaster is neither owner nor guardian
-        WeightedIndexFactory other = new WeightedIndexFactory(someoneElse, guardian, address(new WeightedMath()));
-        address[] memory list = _list();
-        vm.startPrank(someoneElse);
-        other.proposeListing(list[0]);
-        other.proposeListing(list[1]);
-        vm.stopPrank();
-        vm.prank(guardian);
-        other.cancelListing(list[1]);
-
-        vm.warp(block.timestamp + other.LISTING_DELAY());
-        configure.execute(other, list);
-        assertTrue(other.isWhitelisted(list[0]));
-        assertFalse(other.isWhitelisted(list[1]));
-        assertEq(other.listingEta(list[1]), 0, "a cancelled listing stays cancelled");
-    }
 
     function test_XA42_statusReportsListingsAndPendingProposals() public {
-        configure.propose(factory, _list(), _list(), _none(), _currencies());
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
         address[] memory onlyB = new address[](1);
         onlyB[0] = address(b);
-        configure.execute(factory, onlyB);
+        configure.listTokens(factory, _list(), onlyB, _none(), _currencies());
 
         ConfigureWeighted.Report[] memory reports = configure.status(factory, _list());
         assertEq(reports[0].token, address(a));
         assertFalse(reports[0].listed);
-        assertGt(reports[0].eta, 0);
         assertEq(reports[1].token, address(b));
         assertTrue(reports[1].listed);
-        assertEq(reports[1].eta, 0);
     }
 
     // ---------------------------------------------------------------------
@@ -1283,18 +1219,18 @@ contract ConfigureWeightedTest is Test {
 
     /// @dev A7-22: no whitelist entry may name the deployment's own mint currency as a component, off Ethereum too.
     ///      The check compared against Ethereum's USDC and USDT alone, so a testnet whitelist naming its tUSDC was
-    ///      proposed.
+    ///      listed.
     function test_A722_theDeploymentsMintCurrencyIsNeverAComponent() public {
         MockERC20 tUsdc = new MockERC20("Test USDC", "tUSDC", 6);
         address[] memory list = new address[](2);
         (list[0], list[1]) = (address(tUsdc), address(b));
         address[2] memory currencies = [address(tUsdc), HERE_USDT];
         (bytes[] memory calls,) = configure.safeCalldata(factory, list, list, _none(), currencies);
-        assertEq(calls.length, 1, "only b is proposed");
-        assertEq(calls[0], abi.encodeCall(WeightedIndexFactory.proposeListing, (address(b))));
-        configure.propose(factory, list, list, _none(), currencies);
-        assertEq(factory.listingEta(address(tUsdc)), 0, "nor through propose");
-        assertGt(factory.listingEta(address(b)), 0);
+        assertEq(calls.length, 1, "only b is listed");
+        assertEq(calls[0], abi.encodeCall(WeightedIndexFactory.listToken, (address(b))));
+        configure.listTokens(factory, list, list, _none(), currencies);
+        assertFalse(factory.isWhitelisted(address(tUsdc)), "nor through listTokens");
+        assertTrue(factory.isWhitelisted(address(b)));
     }
 
     /// @dev A7-22: off Ethereum the mint currencies are V5_USDC and V5_USDT, which only the deployment knows, and both
@@ -1337,7 +1273,7 @@ contract ConfigureWeightedTest is Test {
     }
 
     /// @dev The script reads these variables, which only this test sets. A7-22: `run` takes the deployment's mint
-    ///      currencies from V5_USDC and V5_USDT, here `b` and a token no list names, and proposes neither.
+    ///      currencies from V5_USDC and V5_USDT, here `b` and a token no list names, and lists neither.
     function test_A722_run_readsEnvironment() public {
         string memory raw = string.concat(vm.toString(address(a)), ",", vm.toString(address(b)));
         vm.setEnv("V5_FACTORY", vm.toString(address(factory)));
@@ -1348,18 +1284,13 @@ contract ConfigureWeightedTest is Test {
         vm.setEnv("V5_USDT", vm.toString(HERE_USDT));
         vm.setEnv("V5_MODE", "safe");
         configure.run();
-        assertEq(factory.listingEta(address(a)), 0, "safe mode broadcasts nothing");
-        vm.setEnv("V5_MODE", "propose");
-        configure.run();
-        assertGt(factory.listingEta(address(a)), 0);
-        assertEq(factory.listingEta(address(b)), 0, "the deployment's mint currency is never proposed");
-        vm.setEnv("V5_MODE", "status");
-        configure.run();
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        vm.setEnv("V5_MODE", "execute");
+        assertFalse(factory.isWhitelisted(address(a)), "safe mode broadcasts nothing");
+        vm.setEnv("V5_MODE", "list");
         configure.run();
         assertTrue(factory.isWhitelisted(address(a)));
-        assertFalse(factory.isWhitelisted(address(b)), "nor listed");
+        assertFalse(factory.isWhitelisted(address(b)), "the deployment's mint currency is never listed");
+        vm.setEnv("V5_MODE", "status");
+        configure.run();
         vm.setEnv("V5_MODE", "sideways");
         vm.expectRevert(abi.encodeWithSelector(ConfigureWeighted.UnknownMode.selector, "sideways"));
         configure.run();
@@ -2015,9 +1946,9 @@ contract ConfigureWeightedTest is Test {
 
     /// @dev One of Coinbase's stock tokens is a precompile of Base: its code is the byte 0xef, and in an EVM without
     ///      Base's precompiles, this one, a call to it fails. The listing script then takes its decimals from the
-    ///      address book and builds the Safe's proposal all the same, on Base and for a stock only: another token
+    ///      address book and builds the Safe's listing all the same, on Base and for a stock only: another token
     ///      that answers no decimals is skipped, and so is a stock under any other chain's id.
-    function test_aStockTheScriptCannotReadIsProposedOnBase() public {
+    function test_aStockTheScriptCannotReadIsListedOnBase() public {
         address[] memory list = new address[](2);
         list[0] = BaseAddresses.NVDAC;
         list[1] = makeAddr("another precompile");
@@ -2031,8 +1962,8 @@ contract ConfigureWeightedTest is Test {
 
         vm.chainId(BaseAddresses.CHAIN_ID);
         (calls,) = configure.safeCalldata(factory, list, list, _none(), _currencies());
-        assertEq(calls.length, 1, "the stock is proposed, the other token skipped");
-        assertEq(calls[0], abi.encodeCall(WeightedIndexFactory.proposeListing, (BaseAddresses.NVDAC)));
+        assertEq(calls.length, 1, "the stock is listed, the other token skipped");
+        assertEq(calls[0], abi.encodeCall(WeightedIndexFactory.listToken, (BaseAddresses.NVDAC)));
     }
 
     /// @dev Base's mint currencies are never components, whatever a list names and whatever the deployment's own are

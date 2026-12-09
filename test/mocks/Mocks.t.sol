@@ -766,12 +766,10 @@ contract MocksTest is Test {
         MockERC20 growing = new MockERC20("Growing", "GRO", 18);
         address[2] memory t = [address(shrinking), address(growing)];
         for (uint256 i = 0; i < 2; ++i) {
-            f.proposeListing(t[i]);
+            f.listToken(t[i]);
         }
-        vm.warp(block.timestamp + f.LISTING_DELAY());
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
         for (uint256 i = 0; i < 2; ++i) {
-            f.executeListing(t[i]);
             specs[i] = IWeightedIndexFactory.ComponentSpec({token: t[i], weight: 5000, units: 100e18});
         }
         WeightedHub idx = WeightedHub(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys this build of Xindex on Sepolia or Base Sepolia, owned by the deployer key, and proposes the listings.
+# Deploys this build of Xindex on Sepolia or Base Sepolia, owned by the deployer key, and lists the tokens.
 #
 # Run from the repository root (the worktree on feat/quoted-rebalance):
 #   bash script/testnet/deploy-testnets.sh all            # Sepolia, then Base Sepolia, one password prompt
@@ -11,7 +11,7 @@
 #
 # Base Sepolia: builds the test market first (tokens, pools, liquidity), then deploys.
 # Sepolia: reuses the test market already there (tUSDC, tUSDT, tWBTC, tLINK, tUNI and their pools).
-# Then on both: DeployWeighted, the listing proposals (executable 2 days later), and the approved creators.
+# Then on both: DeployWeighted, the listings (in force at once), and the approved creators.
 #
 # REHEARSAL=1 RPC_URL=http://127.0.0.1:<port> runs it against an anvil fork, the deployer unlocked.
 set -euo pipefail
@@ -126,8 +126,8 @@ ZAP=$(returned DeployWeighted.s.sol zap)
 BUILDER=$(returned DeployWeighted.s.sol builder)
 REQUESTS=$(returned DeployWeighted.s.sol requests)
 
-echo "== 4. Listing proposals, executable in 2 days"
-V5_MODE=propose V5_FACTORY=$FACTORY V5_WHITELIST="$WHITELIST" V5_LIST=all V5_USDC=$USDC V5_USDT=$USDT \
+echo "== 4. Listings, in force at once"
+V5_MODE=list V5_FACTORY=$FACTORY V5_WHITELIST="$WHITELIST" V5_LIST=all V5_USDC=$USDC V5_USDT=$USDT \
   forge script script/ConfigureWeighted.s.sol --rpc-url "$RPC" "${AUTH[@]}" --broadcast "${EXTRA[@]}"
 
 echo "== 5. Approved creators"
@@ -136,7 +136,6 @@ for c in "${CREATORS[@]}"; do
   echo "  $c: $(cast call "$FACTORY" "isApprovedCreator(address)(bool)" "$c" --rpc-url "$RPC")"
 done
 
-ETA=$(cast call "$FACTORY" "listingEta(address)(uint256)" "${WHITELIST%%,*}" --rpc-url "$RPC" | awk '{print $1}')
 OUT="${OUT_DIR:-deployments}/$CHAIN.json"
 mkdir -p "$(dirname "$OUT")"
 python3 -I - "$OUT" <<EOF
@@ -145,7 +144,7 @@ json.dump({
   "chain": "$CHAIN", "chainId": $CHAIN_ID, "commit": "$(git rev-parse --short HEAD)",
   "factory": "$FACTORY", "zap": "$ZAP", "basketBuilder": "$BUILDER", "mintRequests": "$REQUESTS",
   "owner": "$DEPLOYER", "guardian": "$GUARDIAN", "universalRouter": "$ROUTER", "weth": "$WETH",
-  "usdc": "$USDC", "usdt": "$USDT", "components": "$WHITELIST".split(","), "listingEta": $ETA,
+  "usdc": "$USDC", "usdt": "$USDT", "components": "$WHITELIST".split(","),
 }, open(sys.argv[1], "w"), indent=2)
 EOF
-echo "== Done. Addresses in $OUT. Listings executable from $(date -r "$ETA" -u '+%Y-%m-%d %H:%M UTC')."
+echo "== Done. Addresses in $OUT. Listed: $(cast call "$FACTORY" "whitelistedTokens()(address[])" --rpc-url "$RPC")"

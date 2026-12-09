@@ -91,13 +91,9 @@ contract IndexZapForkTest is Test {
             IIndexFactory(address(factory)), IUniversalRouter(A.UNIVERSAL_ROUTER), LocalVenues.none(), A.USDC, A.USDT
         );
 
-        factory.proposeListing(A.WBTC);
-        factory.proposeListing(A.WETH);
-        factory.proposeListing(A.LINK);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(A.WBTC);
-        factory.executeListing(A.WETH);
-        factory.executeListing(A.LINK);
+        factory.listToken(A.WBTC);
+        factory.listToken(A.WETH);
+        factory.listToken(A.LINK);
 
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](3);
         specs[0] = IWeightedIndexFactory.ComponentSpec({token: A.WBTC, weight: 3334, units: U_WBTC});
@@ -516,9 +512,7 @@ contract IndexZapForkTest is Test {
 
         // tBTC is on no list; it is listed here to exercise a two-hop route. The basket holds 0.0005 of each: 50,000
         // raw units of WBTC (8 decimals) and 5e14 of tBTC (18).
-        factory.proposeListing(A.TBTC);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(A.TBTC);
+        factory.listToken(A.TBTC);
 
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
         specs[0] = IWeightedIndexFactory.ComponentSpec({token: t[0], weight: 5000, units: 50_000});

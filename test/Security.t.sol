@@ -7,6 +7,7 @@ import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.so
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {WeightedHub} from "../src/WeightedHub.sol";
 import {IndexZap} from "../src/IndexZap.sol";
@@ -393,59 +394,47 @@ contract SecurityRegressionTest is XindexTest {
         address typo = makeAddr("typo");
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NotAContract.selector, typo));
-        factory.proposeListing(typo);
+        factory.listToken(typo);
     }
 
-    function test_L07_hostileListingWaitsAndGuardianCanCancel() public {
+    /// @dev L07, re-targeted: a listing takes effect at once, so the guardian answers a hostile one by delisting it.
+    ///      From then no index can be created with it, and the delisting needs no owner.
+    function test_L07_theGuardianDelistsAHostileListing() public {
         MockERC20 hostile = new MockERC20("Blue Chip Plus", "BLUE+", 18);
         vm.prank(owner);
-        factory.proposeListing(address(hostile));
-        uint256 eta = factory.listingEta(address(hostile));
-        assertEq(eta, block.timestamp + 2 days);
-
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.ListingNotReady.selector, address(hostile), eta));
-        factory.executeListing(address(hostile));
+        factory.listToken(address(hostile));
+        assertTrue(factory.isWhitelisted(address(hostile)));
 
         vm.prank(guardian);
-        factory.cancelListing(address(hostile));
-        vm.warp(eta);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NoPendingListing.selector, address(hostile)));
-        factory.executeListing(address(hostile));
+        factory.delist(address(hostile));
         assertFalse(factory.isWhitelisted(address(hostile)));
+
+        IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
+        specs[0] = IWeightedIndexFactory.ComponentSpec({token: address(hostile), weight: 5000, units: 1e18});
+        specs[1] = IWeightedIndexFactory.ComponentSpec({token: address(link), weight: 5000, units: 1e18});
+        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.TokenNotWhitelisted.selector, address(hostile)));
+        factory.createIndex("Hostile", "HOST", specs, _params());
     }
 
+    /// @dev FR02, re-targeted: a compromised owner that proposes the guardian's removal and lists a token in the same
+    ///      breath leaves the guardian its powers for GUARDIAN_DELAY, and the guardian delists the token.
     function test_FR02_guardianCannotBeSilencedWithoutAWeekOfNotice() public {
         MockERC20 hostile = new MockERC20("Blue Chip Plus", "BLUE+", 18);
-        vm.startPrank(owner); // a compromised owner tries to remove the guardian and list at the same time
+        vm.startPrank(owner);
         factory.proposeGuardian(address(0));
-        factory.proposeListing(address(hostile));
+        factory.listToken(address(hostile));
         vm.stopPrank();
         assertEq(factory.guardian(), guardian, "the guardian keeps its powers while its removal is pending");
 
         vm.prank(guardian);
-        factory.cancelListing(address(hostile));
+        factory.delist(address(hostile));
 
         uint256 guardianEta = factory.pendingGuardianEta();
         assertEq(guardianEta, block.timestamp + 7 days);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
+        vm.warp(guardianEta - 1);
         vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.GuardianChangeNotReady.selector, guardianEta));
         factory.executeGuardianChange();
         assertFalse(factory.isWhitelisted(address(hostile)));
-    }
-
-    function test_FR03_staleListingProposalsExpire() public {
-        MockERC20 token = new MockERC20("Stale", "STALE", 18);
-        vm.prank(owner);
-        factory.proposeListing(address(token));
-        uint256 deadline = factory.listingEta(address(token)) + factory.PROPOSAL_WINDOW();
-
-        vm.warp(deadline + 1);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.ListingExpired.selector, address(token), deadline));
-        factory.executeListing(address(token));
-
-        vm.prank(owner); // proposing again restarts the public delay
-        factory.proposeListing(address(token));
-        assertEq(factory.listingEta(address(token)), block.timestamp + factory.LISTING_DELAY());
     }
 
     // ---------------------------------------------------------------------
@@ -805,23 +794,28 @@ contract SecurityRegressionTest is XindexTest {
     // Whole-repo audit (XA ids, audits/internal/whole-repo-audit-xa.md)
     // ---------------------------------------------------------------------
 
-    /// @dev XA-03, re-targeted: relisting always takes a fresh proposal and delay. A whitelisted token cannot take a
-    ///      listing proposal at all, so no proposal made while it was listed can relist it after a delist.
+    /// @dev XA-03, re-targeted: relisting always takes a fresh call of the owner's. A listed token cannot be listed
+    ///      again, nobody else can relist a delisted one, and the owner's relisting reads its decimals anew.
     function test_XA03_relistingAlwaysTakesAFreshProposal() public {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.AlreadyListed.selector, address(link)));
-        factory.proposeListing(address(link));
+        factory.listToken(address(link));
 
         vm.prank(guardian);
         factory.delist(address(link));
         vm.prank(attacker);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.NoPendingListing.selector, address(link)));
-        factory.executeListing(address(link));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, attacker));
+        factory.listToken(address(link));
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, guardian));
+        factory.listToken(address(link));
         assertFalse(factory.isWhitelisted(address(link)));
 
+        link.setDecimals(9);
         vm.prank(owner);
-        factory.proposeListing(address(link));
-        assertEq(factory.listingEta(address(link)), block.timestamp + factory.LISTING_DELAY(), "a fresh delay");
+        factory.listToken(address(link));
+        assertTrue(factory.isWhitelisted(address(link)));
+        assertEq(factory.decimalsOf(address(link)), 9, "the relisting read the decimals anew");
     }
 
     /// @dev A zap on its own router, which takes half the input of every hop and prices every hop one raw unit for

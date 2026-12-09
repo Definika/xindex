@@ -54,7 +54,7 @@ price. A rebalance is judged on units, and is then held to the quote's prices, a
                   createAndIssue(name, symbol, [{token, weight, units}, ...], params, shares, to)
    creator ──────────────────────────────────► WeightedIndexFactory ──CREATE2 clone───► WeightedHub (ERC-20)
                                                │ listings                             │ holds the basket
-                                               │ (2-day delay), guardian,             │ issue / redeem in kind
+                                               │ (the owner's), guardian,             │ issue / redeem in kind
                                                │ registry                             │ redeemSkipping / claim
                                                                                       │
    owner or guardian ── startRebalance(keepMask, prices, tolerance) ────────────────► │ 2 hours of notice
@@ -80,8 +80,9 @@ price. A rebalance is judged on units, and is then held to the quote's prices, a
   start, so a fill can cost the tolerance plus the market's move since (CA-M5). A quote can only refuse: one
   that is wrong, stale or hostile can stop its own proposal from filling and can let through no fill the units
   refuse. If the roles post no quote, the index does not rebalance, and holders redeem throughout.
-- The owner, a Safe that needs at least 3 signatures, lists assets behind a 2-day delay, approves which wallets may
-  create an index and sets fees for new indexes. The approval is read at creation only: it reaches no existing index.
+- The owner, a Safe that needs at least 3 signatures, lists assets, approves which wallets may create an index and
+  sets fees for new indexes, each at once. A listing and an approval are read at creation only: neither reaches an
+  existing index.
 - The owner and the guardian start every rebalance, each with their quote. The guardian can also cancel a rebalance
   or route one around a frozen asset. It moves no funds, and the owner can replace it through a 7-day delay it cannot
   block.

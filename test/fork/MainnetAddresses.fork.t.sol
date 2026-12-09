@@ -514,11 +514,7 @@ contract MainnetAddressesForkTest is Test {
     function _listOnAFreshFactory(address[] memory list) internal {
         WeightedIndexFactory factory = new WeightedIndexFactory(address(this), address(0), address(new WeightedMath()));
         for (uint256 i = 0; i < list.length; ++i) {
-            factory.proposeListing(list[i]);
-        }
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        for (uint256 i = 0; i < list.length; ++i) {
-            factory.executeListing(list[i]);
+            factory.listToken(list[i]);
             assertTrue(factory.isWhitelisted(list[i]));
             assertEq(factory.decimalsOf(list[i]), IERC20Metadata(list[i]).decimals());
         }

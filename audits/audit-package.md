@@ -80,7 +80,7 @@ nSLOC counts non-blank lines outside comments.
 | File | nSLOC | Holds, moves or decides |
 |---|---:|---|
 | `src/WeightedHub.sol` | 629 | Each index: an ERC-20 clone that holds its components in kind; issue, redeem, `redeemSkipping`, claims whole or in part, fees in shares, the streaming fee's unit scale, the roles' start with its quote, the rebalance's notice and auction, the settlement at the units its executor names, the quote's check, the first issue in `initialize` (`FirstIssue`), `setWeights` for the factory alone, the clock (`_earliestRebalance`) |
-| `src/WeightedIndexFactory.sol` | 456 | Listings behind a timelock, the wallets approved to create, creation by CREATE2 clone with the duplicate check in transient storage (`_seen`, `_unsee`), `createAndIssue`, changes of weights (`proposeWeights`, `cancelWeights`, `executeWeights`), the mint pause, the guardian's timelocked change, the fee policy, the creator role, gates and allowlists. It deploys the hub's implementation and takes `WeightedMath` as a constructor argument |
+| `src/WeightedIndexFactory.sol` | 456 | The owner's listings, at once, the wallets approved to create, creation by CREATE2 clone with the duplicate check in transient storage (`_seen`, `_unsee`), `createAndIssue`, changes of weights (`proposeWeights`, `cancelWeights`, `executeWeights`), the mint pause, the guardian's timelocked change, the fee policy, the creator role, gates and allowlists. It deploys the hub's implementation and takes `WeightedMath` as a constructor argument |
 | `src/WeightedMath.sol` | 125 | Stateless, called by STATICCALL: the unit caps, the gain `Σ w · L(x)`, the bar, the amounts, the quote's check (`quoteCheck`) |
 | `src/IndexZap.sol` | 173 | Stateless: mints from and burns to USDC or USDT, and nothing else, through the swap engine; permits |
 | `src/UniversalRouterSwaps.sol` | 365 | The swap engine the zap and the builder share: Uniswap's Universal Router (V3 and V4) and the chain's own DEX, every command built in-house, pre-funding and a sweep or the Metarouter's closure |
@@ -109,7 +109,7 @@ Deployed sizes (`forge build --sizes`), to be read again at commit for the three
 |---|---|
 | `script/DeployWeighted.s.sol`, `script/DeployChecks.sol` | Deploy the math, then the factory, the zap, the builder and `MintRequests`. Refuse a weak owner (a Safe below 3 signatures, with a module, an EIP-7702 account), a guardian that is not a Safe of at least 2 (CA-M4), overlapping roles, a market contract as a role, any market address but the chain's own book on chains 1, 56 and 8453, the chain's DEX (`pinnedLocalVenue`) included, and any build but the released one; `checkDeployment` compares each |
 | `script/MainnetAddresses.sol`, `script/BnbChainAddresses.sol`, `script/BaseAddresses.sol`, `script/Listings.sol` | The three address books and the lists: 414 on Ethereum (61 coins and Ondo's 353 stocks and ETFs), 366 on BNB Chain (13 coins and the same 353), 500 on Base (22 coins and the 478 stocks Base's asset list names). `test_CRL08_theListsAreTheReleaseRecord`, `test_CRL08_theBnbListIsTheReleaseRecord` and `test_CRL08_theBaseListIsTheReleaseRecord` pin them against tables written independently |
-| `script/ConfigureWeighted.s.sol`, `script/ScriptLists.sol`, `script/ScriptUtils.sol` | Propose and execute the listings through the owner's Safe. A listing is a token and its decimals; no feed is proposed, since `script/PriceFeeds.sol` is gone |
+| `script/ConfigureWeighted.s.sol`, `script/ScriptLists.sol`, `script/ScriptUtils.sol` | List the tokens through the owner's Safe. A listing is a token and its decimals; no feed is proposed, since `script/PriceFeeds.sol` is gone |
 
 ### Optional: the keeper's executor
 
@@ -208,8 +208,8 @@ quote at section 10) and `docs/design/rebalance-state-machine.md` (six states, e
 
 | Party | Can | Cannot |
 |---|---|---|
-| Owner (a Safe of at least 3 signatures, 3-of-5 by design) | Propose listings (2 days) and guardian changes (7 days); delist; approve the wallets that create indexes; set the fee policy for later indexes; start a rebalance, posting its quote, with a keep mask or without; cancel a rebalance, a pending listing or a pending change of weights; pause and resume minting; transfer ownership in two steps | Touch any index's funds, units, coins or rates; make a quote accept a fill the bar refuses; propose an index's weights; pause an exit; upgrade; sweep |
-| Guardian (a Safe of at least 2 signatures, holding the role itself) | Start a rebalance, posting its quote, with a keep mask or without; cancel a rebalance, a pending listing or a pending change of weights; delist; pause minting; cancel a guardian change that would remove the role | Move funds; make a quote accept a fill the bar refuses; resume minting; propose listings or weights; block its own replacement |
+| Owner (a Safe of at least 3 signatures, 3-of-5 by design) | List tokens, at once, and propose guardian changes (7 days); delist; approve the wallets that create indexes; set the fee policy for later indexes; start a rebalance, posting its quote, with a keep mask or without; cancel a rebalance or a pending change of weights; pause and resume minting; transfer ownership in two steps | Touch any index's funds, units, coins or rates; make a quote accept a fill the bar refuses; propose an index's weights; pause an exit; upgrade; sweep |
+| Guardian (a Safe of at least 2 signatures, holding the role itself) | Start a rebalance, posting its quote, with a keep mask or without; cancel a rebalance or a pending change of weights; delist; pause minting; cancel a guardian change that would remove the role | Move funds; make a quote accept a fill the bar refuses; resume minting; list tokens or propose weights; block its own replacement |
 | Approved creator | Create an index of listed coins, naming units, weights, rates and interval within the caps; buy its first shares in the same call (`createAndIssue`) | Start a rebalance; anything on an index that exists; the approval is read at creation alone |
 | Creator of an index | Propose new weights for its coins, behind 7 days and cancellable; gate minting and open it for good; hand the role on in two steps, which cancels its pending weights (HK-16); earn its fees | Start a rebalance; change components or rates, add a coin, set a weight of zero, or touch anyone's shares |
 | Executor (anyone) | Fill an auction at units of its own naming that clear the caps, the bar and the start's quote; choose the block | Start an auction; take beyond the tolerance of what it trades at the quote's prices, which are fixed at the start, so the tolerance plus the market's move since (CA-M5); where the quote is wrong, beyond the units' bound: the index's distance from its weights at the market's prices |
@@ -347,7 +347,7 @@ In order:
     HK-24), the scale never folded into units (XS-2), and the creator's handover (RW-6).
 11. **The zap on Uniswap, the escrows and the factory's lifecycle**: command construction, the sweep, V4 routes that
     revisit `tokenIn`, permits; `BasketBuilder` and `MintRequests` across every call, `totalEscrow` and `Underbacked`
-    (CA-H2), the nonce a request binds (CA-M1) and the hash a fill binds (RW-7); listing proposals and their windows,
+    (CA-H2), the nonce a request binds (CA-M1) and the hash a fill binds (RW-7); listing at once and
     delisting, the guardian change, the approval to create, clone initialization, CREATE2 salt collisions.
 12. **The tokens the lists hold**: Ondo's beacon proxies, whose transfers pass a compliance check and can be paused,
     USDT's fee switch, tokens that refuse or charge a transfer to oneself, a ledger two addresses write, and CAKE on BNB
@@ -381,7 +381,7 @@ In order:
   of what it trades, each rebalance, and holders have the 7 days' notice to leave.
 - **Every key together** (the owner's Safe and an index's creator, the guardian silent or replaced) takes up to a
   fifth of a leg a week, after seven days of public notice, every exit open throughout (HK-4). The owner's pending
-  listings and guardian change survive a transfer of ownership (HK-16's record, left as it is).
+  guardian change survives a transfer of ownership (HK-16's record, left as it is).
 - **Two hundred coins, and little room left.** An index holds up to 200 coins because one transaction carries no
   more. A wide index is never minted through the zap; `createAndIssue` was measured inside five sixths of the cap at
   125 legs and past the cap at 200, so the widest indexes are created and then issued; and a fill that wide fits a
@@ -485,9 +485,10 @@ ids whose mechanism is gone, with the test that went and the property that survi
   settlement vectors and 77 quote vectors that `test/WeightedMath.vectors.t.sol` replays against
   the contract word for word, and the keeper's port of the arithmetic replays too; `test/vectors/proofs.py` checks the
   proof's chain on the model in exact rationals.
-- **Mutation gate.** 318 mutants as exact edits (`test/mutants/mutants.json`), all 318 killed, in CI. Each fix since
+- **Mutation gate.** 320 mutants as exact edits (`test/mutants/mutants.json`), all 320 killed, in CI. Each fix since
   `7a1d9c2` added its own: CW3 to CW12 (weights), FB1 to FB7 (the first issue), MP1 to MP7 (the pause), LV1 to LV24
-  (the local venues), HK1 to HK10 (the replays), QR1 to QR4 (the quoted rebalance's clock), and the keeper's. PY1 to
+  (the local venues), HK1 to HK10 (the replays), QR1 to QR4 (the quoted rebalance's clock), LT1 and LT2 (the owner's
+  listing at once), and the keeper's. PY1 to
   PY25 and PY28 (the reader), CW1 and CW2, RS1 to RS4 (the restart), OV1 to OV10 (the sValue) and HK11 and HK12 went with
   Pyth's check (`audits/retired/quoted-rebalance.md`).
 - **Static analysis.** `forge lint` with notes denied, Wake (`wake detect all src`, in CI) and Aderyn (run by hand)

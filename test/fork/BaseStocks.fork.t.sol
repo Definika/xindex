@@ -53,9 +53,6 @@ contract BaseStocksForkTest is Test {
     uint256 constant WIDE_GAS = 6_000_000;
     uint256 constant CALL_GAS = 200_000;
 
-    /// @dev The factory's `LISTING_DELAY`, which the simulation waits out between its first two blocks.
-    uint256 constant LISTING_DELAY = 2 days;
-
     /// @dev The stocks the simulated index holds: the first ten of Base's list, each with a holder below.
     uint256 constant INDEXED = 10;
     /// @dev Multicall3, at the address it has on every chain: the names test reads every stock through it.
@@ -844,8 +841,9 @@ contract BaseStocksForkTest is Test {
         });
     }
 
-    /// @dev Queues the deployment, the listings and the creation: two blocks, a listing delay apart. Returns the
-    ///      factory's address and the step that creates the index, whose answer is the index.
+    /// @dev Queues the deployment, the listings and the creation: the deployment and the listings in one block, the
+    ///      creation in the next. Returns the factory's address and the step that creates the index, whose answer is
+    ///      the index.
     function _queueCreation() internal returns (address factory, uint256 created) {
         address[] memory legs = _legs();
         factory = vm.computeCreateAddress(DEPLOYER, vm.getNonce(DEPLOYER));
@@ -861,14 +859,13 @@ contract BaseStocksForkTest is Test {
             DEPLOY_GAS
         );
         for (uint256 i = 0; i < LEGS; ++i) {
-            _wide("propose a listing", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.proposeListing, (legs[i])));
+            _wide("list a token", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.listToken, (legs[i])));
         }
 
-        times.push(times[0] + LISTING_DELAY + 1);
+        times.push(times[0] + 12);
         uint256[] memory weights = _weightsAtThePrices(legs);
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](LEGS);
         for (uint256 i = 0; i < LEGS; ++i) {
-            _wide("execute a listing", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.executeListing, (legs[i])));
             specs[i] = IWeightedIndexFactory.ComponentSpec({
                 token: legs[i], weight: weights[i], units: i == 0 ? U_WETH : U_STOCK
             });

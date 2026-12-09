@@ -57,8 +57,8 @@ Nothing is deployed on a mainnet. Sepolia runs the oracle-free build of `5b7635f
 
 Built and gated: the factory, the hub and its math, the zap, the basket builder and `MintRequests`; the
 deploy, configure and admission scripts with an address book per chain; and the keeper (`keeper/`): its bot and
-executor, the restock service and the invariant checker. On the current build: 624 tests without an RPC, coverage 100%
-on every file, the mutation gate's 318 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
+executor, the restock service and the invariant checker. On the current build: 616 tests without an RPC, coverage 100%
+on every file, the mutation gate's 320 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
 `test/vectors/proofs.py` passing; the keeper's 94 Solidity tests, 254 unit tests and 15 harness tests. The fork suites
 have not run on the quoted rebalance: before it, those of all three chains passed near each head, save what needs an
 archive node (below) and `IndexZap.fork`'s `testFork_mintWithUSDC`, whose $100 sanity floor the basket misses at
@@ -299,8 +299,8 @@ stablecoins from that chain's address book and refuses any other address
    tests that drive the auction directly (R04, R08, R10, R11, R14 to R16, R21) among them. Some ids no contract test
    can reach:
    - L06 and FR06 are `test_L06_checkOwner` and `test_FR06_checkGuardian`, in `test/Scripts.t.sol`, with the other
-     deploy-script ids (XA-07, XA-25, XA-38, XA-39, XA-47, SA-06, CR-I36, CR-I37, A7-08) and RT-25; FR05 is
-     `test_FR05_*` and A7-22 `test_A722_*`, in `test/ConfigureWeighted.t.sol`.
+     deploy-script ids (XA-07, XA-25, XA-38, XA-39, XA-47, SA-06, CR-I36, CR-I37, A7-08) and RT-25; A7-22 is
+     `test_A722_*`, in `test/ConfigureWeighted.t.sol`.
    - I09, I10, I11, L08 and FR04 are in `test/Repo.t.sol`: the known-limitations section, the pinned compiler, the
      pinned CI toolchain and required fork RPC, and the dependency lock against `.gitmodules`. CI also compares the
      committed submodule commits, which needs git.
@@ -315,7 +315,7 @@ stablecoins from that chain's address book and refuses any other address
    - Findings fixed by documentation alone have none, among them VR-05, RT-02, RT-07, RT-08, RT-09, RT-11 and RT-18.
      RT-20 was already a known limitation.
 
-   Ten records list the ids whose mechanism is gone, with the test that went and the property, if any, that survives:
+   Eleven records list the ids whose mechanism is gone, with the test that went and the property, if any, that survives:
    - `audits/retired/v3.md`: the move from Uniswap V3 prices to Chainlink.
    - `audits/retired/v4-stage-a.md`: Stage A's removal of every price. It retires 31 tested ids in full,
      retires CR-I36, CR-L08 and VR-06 in part, and names the test of every re-targeted id.
@@ -340,6 +340,9 @@ stablecoins from that chain's address book and refuses any other address
    - `audits/retired/non-evm-restock.md`: the deletion of the restock's Solana, Sui, Aptos and Algorand
      signers and of the Wormhole copies off the list. It retires PD-1 to PD-8, PD-11, PD-13, CA-M14, CA-R2-12,
      CA-R2-13, CA-L7 and CA-L8.
+   - `audits/retired/listing-delay.md`: the owner's listing at once, in place of the 2-day delay. It retires FR-03,
+     FR-05, RX-39 and XA-06 in full, and names the test of every re-targeted id (L-07, FR-02, XA-03, RT-06, CR-I33,
+     DA-16, HK-12).
 
    The ids tested at `v3.0.0`, less those tested at Stage A, are exactly the ids the Stage A record retires in full;
    the ids tested at `8e6148b`, less those tested at `4f40b67`, the v4 record's first section; those at `22d532a`,
@@ -586,9 +589,9 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   can still be taken. There is no speed limit and no cap on a burn anywhere: a holder burns any amount at any
   time. The pause of minting (below) is read by an issue alone, so it stops no exit.
 - **No admin power over funds, no rebalancing key.**
-  - The factory owner proposes listings (behind `LISTING_DELAY`, 2 days) and guardian changes (behind
-    `GUARDIAN_DELAY`, 7 days). Anyone can execute a proposal, but only within `PROPOSAL_WINDOW` (7 days) after its
-    delay. The owner also delists, transfers ownership, and sets the fee policy (`setFeePolicy`: the platform's rate,
+  - The factory owner lists tokens at once (`listToken`) and proposes guardian changes (behind `GUARDIAN_DELAY`, 7
+    days). Anyone can execute a guardian change or a change of weights, but only within `PROPOSAL_WINDOW` (7 days)
+    after its delay. The owner also delists, transfers ownership, and sets the fee policy (`setFeePolicy`: the platform's rate,
     the referral share, the recipient, the creation fee), which reaches only indexes created afterwards; the recipient
     can be neither zero, the factory nor an index.
   - The owner approves which wallets may create an index (`setApprovedCreator`, at once); `createIndex` from any
@@ -598,7 +601,7 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
     (`test_theCreatorRoleMovesToAnAccountThatWasNeverApproved`). Do not let the approval gate an issue, a redeem, a
     rebalance or the handoff.
   - The owner and the guardian start every rebalance, each start with their quote, a keep mask or none (above). The
-    guardian can also: cancel pending listings; delist; cancel a rebalance; cancel a pending change of an index's
+    guardian can also: delist; cancel a rebalance; cancel a pending change of an index's
     weights, as the owner can; and cancel a guardian change that would remove the role. It cannot block its own
     replacement.
   - A Safe cancels a rebalance by its id. `cancelRebalance(proposalId)` reverts `StaleProposal` unless the index's
@@ -632,12 +635,16 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
     with a non-zero `keepMask` and `RebalanceQuoted` with prices far from the market (RT-07). The owner has only
     `REBALANCE_DELAY`, 2 hours, to cancel one before the guardian's own executor can fill it at `eta`, so that cancel
     needs signers on call.
-  - An expired proposal leaves `pendingGuardian`, `pendingGuardianEta` and `listingEta` set. The views that say
-    whether a proposal is still executable are `guardianChangePending()` and `listingPending(token)` (DA-16).
-  - **Listings.** A listing records a token's decimals, read from the token when it is proposed; they bound the
-    units an index may start with (`maxUnitsOf`). A relisting reads them anew, and the bound reaches only indexes
-    created after it. A listing carries no price id. A live listing excludes a second for the same token
-    (`ListingPending`).
+  - An expired guardian change leaves `pendingGuardian` and `pendingGuardianEta` set. The view that says whether it
+    is still executable is `guardianChangePending()` (DA-16).
+  - **Listings.** `listToken(token)`, the owner's alone, lists a token at once and records its decimals, read from the
+    token in that call; they bound the units an index may start with (`maxUnitsOf`). A listed token cannot be listed
+    again (`AlreadyListed`). A relisting is a new owner's call that reads the decimals anew, and the bound reaches only
+    indexes created after it. A listing carries no price id. There is no listing delay (the owner's call of
+    2026-12-09, below): a listing reaches only indexes created afterwards, and only wallets the owner approved create
+    one, at once, so the 2 days guarded nothing the approval did not already give the owner. The guardian's answer to
+    a wrong listing is `delist`. Do not bring a listing delay back on its own: it is worth having only beside a delay
+    on the approval of creators.
 - **Only initialized clones issue, redeem or rebalance.** Keep the `onlyInitialized` guard on every function that mints,
   burns or touches a rebalance.
 - **Executors are untrusted.** Tokens and the callback go only to `msg.sender`, every mutating entry point shares the
@@ -883,8 +890,7 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   - New behaviour needs a unit test, and a new revert path needs a test hitting the exact error
     (`vm.expectRevert(abi.encodeWithSelector(...))`).
   - Listing in tests goes through `WeightedTest._list(token)` or, in the zap, `MintRequests` and security
-    suites, `XindexTest._listWith(token)`: `proposeListing`, a
-    `vm.warp` past `LISTING_DELAY`, then `executeListing`. A test's executor names its fill by the market the test
+    suites, `XindexTest._listWith(token)`: the owner's `listToken`. A test's executor names its fill by the market the test
     knows: `WeightedTest._onWeights(index, prices)` is the fair fill, and `_warpToFirstFill` the second it clears. `XindexTest._createIndex` builds an index from explicit
     units with the weights shared equally.
   - Compute every argument before `vm.prank`: an external call in the arguments consumes the prank.
@@ -1012,6 +1018,12 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   Ethereum; the zap, which settles in one transaction, cannot use UniswapX.
 
 **The listings**
+- **The owner lists at once** (the owner's call of 2026-12-09, asked which old rules are weak: "2 day listing for
+  example", then "Owner lists at once"). `listToken` replaces the 2-day `LISTING_DELAY`, the 7-day window to execute
+  it and the guardian's cancel of a pending listing; the guardian delists instead. Said with it: a compromised owner
+  could list a token and approve itself to create in one breath, as it could already approve itself at once, and an
+  index on such a token reaches only those who buy it. The guardian's delay (7 days) and the weights' notice (7 days)
+  were asked about too and stay, the owner not choosing. `audits/retired/listing-delay.md` lists the ids that went.
 - **The admission rule is the WBT rule** (`CheckToken`: a token that can both blacklist a holder and destroy its balance
   is refused), waived token by token where the owner admits an issuer: Tether Gold, Ondo's tokens, Coinbase's. A
   blacklist alone is no bar to listing.

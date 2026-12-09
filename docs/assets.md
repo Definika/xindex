@@ -28,10 +28,10 @@ price catalogue, which `keeper/bot/price-ids.mjs` carries for every chain; no co
 
 ## Listing process
 
-- `proposeListing(token)`, owner only, starts a 2-day delay (`LISTING_DELAY`).
-- For the next 7 days (`PROPOSAL_WINDOW`) anyone can `executeListing`; after that the proposal expires.
-- Until it executes, the owner or guardian can `cancelListing`.
-- Either role can `delist` a token at any time. Delisting and relisting reach only indexes created afterwards: an
+- `listToken(token)`, owner only, lists a token at once, reading its decimals. Until 2026-12-09 a listing waited 2
+  days, in which the guardian could cancel it; the wait guarded nothing the owner's approval of creators did not
+  already give it, since only approved wallets create an index and a listing reaches no index that exists.
+- Either the owner or the guardian can `delist` a token at any time. Delisting and relisting reach only indexes created afterwards: an
   index's components are fixed at its creation, and its weights change only through its creator's proposal behind a
   notice of 7 days.
 

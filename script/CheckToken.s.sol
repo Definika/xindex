@@ -19,7 +19,7 @@ import {IUniswapV3FactoryRead} from "./interfaces/IUniswapV3FactoryRead.sol";
 import {IUniswapV3PoolRead} from "./interfaces/IUniswapV3PoolRead.sol";
 
 /// @notice The admission check of `docs/design/wide-asset-support.md`, section 2.1: one report per token for the
-///         Safe's signers, run against an RPC before the token's listing is proposed. Read-only: it never broadcasts,
+///         Safe's signers, run against an RPC before the token is listed. Read-only: it never broadcasts,
 ///         and what it simulates (a balance written into the token's storage, transfers between made-up accounts, a
 ///         day passing) is undone after each token.
 ///

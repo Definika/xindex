@@ -138,13 +138,9 @@ contract SecurityForkTest is Test {
             IIndexFactory(address(factory)), IUniversalRouter(A.UNIVERSAL_ROUTER), LocalVenues.none(), A.USDC, A.USDT
         );
 
-        factory.proposeListing(A.WBTC);
-        factory.proposeListing(A.WETH);
-        factory.proposeListing(A.LINK);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(A.WBTC);
-        factory.executeListing(A.WETH);
-        factory.executeListing(A.LINK);
+        factory.listToken(A.WBTC);
+        factory.listToken(A.WETH);
+        factory.listToken(A.LINK);
     }
 
     function _create(address a, address b) internal returns (WeightedHub idx) {

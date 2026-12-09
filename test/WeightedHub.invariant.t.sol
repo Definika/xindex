@@ -901,13 +901,9 @@ contract WeightedHubInvariantTest is Test {
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](4);
         for (uint256 i = 0; i < comps.length; ++i) {
             vm.prank(owner);
-            factory.proposeListing(address(comps[i]));
+            factory.listToken(address(comps[i]));
             specs[i] =
                 IWeightedIndexFactory.ComponentSpec({token: address(comps[i]), weight: weights[i], units: units[i]});
-        }
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        for (uint256 i = 0; i < comps.length; ++i) {
-            factory.executeListing(address(comps[i]));
         }
         // The creator's caps and the platform's, with half of the platform's mint fee to a referrer, so every fee
         // path carries value under the invariants: 100 and 25 bps on every issue and redeem, 500 and 100 bps a year.

@@ -947,7 +947,30 @@ rebalance it replaced, and the later ones what was built on it and found in it.
   - Not done: the keeper's end-to-end test on this change, converted and not run; the owner's and guardian's tooling
     and runbook for pricing a quote; a Sepolia deployment; the app; the external audit.
 
+- **The owner lists at once** (2026-12-09, the owner's call, under "Product decisions";
+  `audits/retired/listing-delay.md`).
+  - `WeightedIndexFactory.listToken(token)`, owner only, lists a token in one call: it reads the decimals, records
+    them (`TokenDecimalsSet`) and whitelists the token (`TokenWhitelisted`), refusing a token without code, one of
+    more than 18 decimals and one already listed. `proposeListing`, `executeListing`, `cancelListing`,
+    `LISTING_DELAY`, `listingEta`, `listingPending`, `ListingProposed`, `ListingCancelled`, `ListingPending`,
+    `NoPendingListing`, `ListingNotReady` and `ListingExpired` are gone. `PROPOSAL_WINDOW` stays, for guardian changes
+    and changes of weights.
+  - `ConfigureWeighted`: a `list` mode in place of `propose` and `execute`; `safe` prints `listToken` calldata, and
+    `status` reports whether each token is listed. `script/testnet/deploy-testnets.sh` lists in its own run.
+  - The keeper's invariant checker no longer watches the two listing events that went; its end-to-end test lists at
+    once.
+  - Tests: FR-03, FR-05, RX-39 and XA-06 retired; L-07, FR-02, XA-03, RT-06, CR-I33, DA-16 and HK-12 re-targeted, as
+    the record lists. Mutants LT1 and LT2 added (320 in all).
+  - The factory's release hash moves, and nothing else's.
+
 ## Product decisions, as they were made
+
+**The owner lists at once** (the owner's call of 2026-12-09). Asked which old rules are weak, the owner named "2 day
+listing for example", and chose "Owner lists at once" over a 1-hour delay and over keeping the 2 days. A listing
+reaches only indexes created afterwards, and only wallets the owner approves, at once, create one, so the delay held
+back nothing the approval did not already give the owner; the guardian delists a wrong listing instead of cancelling
+it. Asked in the same question whether the guardian's 7 days, the weights' 7 days of notice, the first rebalance's wait
+or the 2 hours of notice should change, the owner did not choose, and they stay.
 
 **The quoted rebalance** (the owner's call of 2026-12-09: "lets build it that way than", after asking how Reserve
 and other index protocols price a rebalance without a feed for every asset, and whether index creators would then hold

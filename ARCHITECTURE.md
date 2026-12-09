@@ -71,7 +71,7 @@ units, and the roles' quote is a check that can only refuse a fill.
                createIndex(name, symbol, components, params)
    creator ────────────────────────────────► WeightedIndexFactory ──CREATE2 clone──► WeightedHub (ERC-20)
                                               │ listings: a token and its            │ holds the basket
-                                              │ decimals (2-day delay)               │ issue / redeem in kind
+                                              │ decimals (the owner's, at once)      │ issue / redeem in kind
                                               │ guardian, registry                   │ redeemSkipping / claim
                                                                                      │
    owner or guardian ── startRebalance(keepMask, prices, tolerance) ───────────────► │ 2 h notice, 4 h auction
@@ -155,14 +155,14 @@ OpenZeppelin's upgradeable ERC20 and ERC20Permit (clones skip constructors, so n
   proposal to `PROPOSAL_WINDOW` after that (`WeightsNotReady`, `WeightsExpired`), and the index refuses it while a
   rebalance is live (`RebalancePending`). The creator, the owner or the guardian cancels one (`cancelWeights`).
   `pendingWeights(index)` reports it. The index emits `WeightsChanged`; its units follow at the next rebalance.
-- **Listing.** `proposeListing(token)`, owner only: the token must have code (`NotAContract`), its decimals are read
-  now and must be at most 18 (`InvalidDecimals`), and the token must be neither listed (`AlreadyListed`) nor under a
-  live listing (`ListingPending`). A listing is a token and its decimals and nothing else. The decimals bound the
-  units an index may start with (`maxUnitsOf`); they are read once, so the figure is
-  public before it counts, and the factory calls no token after that (RT-01). `executeListing` is permissionless from
-  `eta = now + LISTING_DELAY` (2 days) for `PROPOSAL_WINDOW` (7 days); it records the decimals (`TokenDecimalsSet`) and
-  whitelists the token. `cancelListing` and `delist` are owner or guardian; delisting is immediate, keeps the token's
-  decimals, and affects only indexes created afterwards. A relisting reads the decimals anew and reaches only indexes
+- **Listing.** `listToken(token)`, owner only, lists a token at once: the token must have code (`NotAContract`), its
+  decimals are read and must be at most 18 (`InvalidDecimals`), and it must not be listed already (`AlreadyListed`). A
+  listing is a token and its decimals and nothing else. The decimals bound the units an index may start with
+  (`maxUnitsOf`); they are read once, and the factory calls no token after that (RT-01). It records the decimals
+  (`TokenDecimalsSet`) and whitelists the token (`TokenWhitelisted`). There is no delay: a listing reaches only
+  indexes created afterwards, and only wallets the owner approved create one, so a wait guarded nothing an approval
+  did not already give the owner. `delist` is owner or guardian; delisting is immediate, keeps the token's decimals,
+  and affects only indexes created afterwards. A relisting reads the decimals anew and reaches only indexes
   created after it (`test_aRelistingReachesOnlyNewIndexes`).
 - **Creation.** `createIndex(name, symbol, components, params)` and `createAndIssue(name, symbol, components,
   params, shares, to)`, open only to a wallet the owner approved
@@ -209,9 +209,8 @@ OpenZeppelin's upgradeable ERC20 and ERC20Permit (clones skip constructors, so n
   `DeployWeighted` installs is the guardian's Safe itself: every guardian call, a start with its quote included, is a
   plain call a Safe can send. Ownership moves in OpenZeppelin's
   two steps and takes effect the moment the new owner accepts: the one admin change with no delay and no guardian veto.
-  `renounceOwnership` always reverts. An expired proposal leaves `listingEta`, `pendingGuardian` and
-  `pendingGuardianEta` set, so `listingPending(token)` and `guardianChangePending()` say whether one can still run
-  (DA-16).
+  `renounceOwnership` always reverts. An expired proposal leaves `pendingGuardian` and `pendingGuardianEta` set, so
+  `guardianChangePending()` says whether one can still run (DA-16).
 - **Pausing mints.** `pauseMinting(index)`, owner or guardian, stops the issue of new shares of a factory index
   (`NotIndex` otherwise), or of every index when `index` is zero; `resumeMinting(index)`, owner only, lifts one or
   the other; `mintingPaused(index)` reports. `feeTerms` answers `allowed` false while either holds, which only an
@@ -865,9 +864,9 @@ components (section 2).
 ## 7. Security model
 
 - **Trust.**
-  - The factory owner (a Safe), who proposes listings and guardian changes behind public delays, approves which wallets
-    may create an index, at once, and hands over ownership in two steps with no delay; the guardian, who can cancel
-    listings and rebalances, delist, start a rebalance, with a keep mask or without, posting its quote, pause the
+  - The factory owner (a Safe), who lists tokens and approves which wallets may create an index, at once, proposes
+    guardian changes behind a public delay, and hands over ownership in two steps with no delay; the guardian, who can
+    cancel rebalances, delist, start a rebalance, with a keep mask or without, posting its quote, pause the
     minting of new shares, which only the owner resumes, and cancel its own removal but not its replacement. The
     owner starts and cancels rebalances too. The guardian is the guardian's Safe itself.
   - The owner and the guardian, for rebalancing: only they start one, and every start posts their quote, the one

@@ -195,18 +195,16 @@ contract WeightedIndexFactoryWeightsTest is WeightedTest {
         vm.startPrank(owner);
         for (uint256 i = 0; i < n; ++i) {
             MockERC20 token = new MockERC20("T", "T", 18);
-            factory.proposeListing(address(token));
+            factory.listToken(address(token));
             specs[i] = _spec(address(token), 10_000 / n, 1e18);
         }
         vm.stopPrank();
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
         IWeightedIndexFactory.IndexParams memory params = _params();
         string memory name = string.concat("Wide", vm.toString(n));
         address predicted = factory.predictIndexAddress(creator, name, "WIDE", specs, params);
         uint256 shares = 2e18;
         vm.startPrank(creator);
         for (uint256 i = 0; i < n; ++i) {
-            factory.executeListing(specs[i].token);
             uint256 amount = Math.mulDiv(shares, specs[i].units, 1e18, Math.Rounding.Ceil);
             MockERC20(specs[i].token).mint(creator, amount);
             MockERC20(specs[i].token).approve(predicted, amount);

@@ -84,12 +84,10 @@ abstract contract WeightedTest is Test {
         factory.setApprovedCreator(account, true);
     }
 
-    /// @dev Lists `token`, through the full listing delay.
+    /// @dev Lists `token`, by the owner's call.
     function _list(address token) internal {
         vm.prank(owner);
-        factory.proposeListing(token);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(token);
+        factory.listToken(token);
     }
 
     function _listAll() internal {

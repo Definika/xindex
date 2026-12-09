@@ -45,7 +45,7 @@ contract DeployWeighted is DeployChecks {
     ///         mainnet broadcast is bound to (CF-5): `deploy` refuses to broadcast on a pinned chain from any other build (a
     ///         local edit, a lib/ checkout off foundry.lock, a FOUNDRY_* override), and `test_CF5_*` in
     ///         test/Scripts.t.sol fails until these equal the build, so only a reviewed, CI-green commit moves them.
-    bytes32 public constant FACTORY_INITCODE_HASH = 0xea09b32ff002e10562fcb2b1843c85aa4e8f991c1dc2779ac9020f99cdfa69a8;
+    bytes32 public constant FACTORY_INITCODE_HASH = 0x439eba5cca3623d8a8410f63f58d41071cc7a242bd3cbbe883b4323d640108cc;
     /// @notice keccak256 of `IndexZap`'s init code, as above.
     bytes32 public constant ZAP_INITCODE_HASH = 0x60f9c309573c60e3f6eda263ba8d3fe2c2597de837299bb6210295d18ffcbdeb;
     /// @notice keccak256 of `BasketBuilder`'s init code, as above.

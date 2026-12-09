@@ -46,7 +46,7 @@ rebalances through an auction only the owner or the guardian opens, each start p
 first and held to the quote after (`docs/design/rebalance.md`, section 10). A start carries its prices and no signed
 update, so the guardian's Safe holds the role itself and sends every guardian call as an ordinary transaction:
 `startRebalance(keepMask, prices, tolerance)` and `cancelRebalance(proposalId)` on an index, and
-`cancelListing(token)`, `delist(token)` and `cancelGuardianChange()` on the factory. The owner's Safe starts and
+`delist(token)` and `cancelGuardianChange()` on the factory. The owner's Safe starts and
 cancels the same way. On Ethereum, BNB Chain and Base `DeployWeighted` refuses a guardian that is
 not a Safe of at least two signatures (`MIN_GUARDIAN_THRESHOLD`): a key, a delegated account, any other contract or a Safe
 of one signature reverts `GuardianMustBeASafe` or `GuardianThresholdTooLow` (CA-M4). A later guardian is proposed through `proposeGuardian` and takes the role
@@ -130,50 +130,43 @@ CHECK=<token,...> forge script script/CheckToken.s.sol --fork-url <any evm rpc>
 ```
 
 **Listings** go through `script/ConfigureWeighted.s.sol`, or the equivalent calls through the Safe:
-`proposeListing(token)` for each coin, and `execute` runs each once the 2-day delay has passed. A listing carries no
-price feed. `V5_WHITELIST=default` is the first four coins of `script/Listings.sol` (WETH, WBTC, LINK and UNI)
+`listToken(token)` for each coin, in force at once (a 2-day delay until 2026-12-09). A listing carries no price
+feed. `V5_WHITELIST=default` is the first four coins of `script/Listings.sol` (WETH, WBTC, LINK and UNI)
 and `V5_WHITELIST=wide` the rest, 414 in all; on BNB Chain `V5_WHITELIST=bnb` is that chain's 366, and on Base
 `V5_WHITELIST=base` its 500. On Base the script cannot read Coinbase's stock tokens under the pinned
 Foundry, which does not run Base's precompiles: it takes their decimals from `script/BaseAddresses.sol` and still
-builds their proposals, and the factory reads the real decimals when each lands. Base's 500 listings are more than
-one Safe transaction should carry in a block of 40M gas: propose them in parts, each part's addresses
+builds their listings, and the factory reads the real decimals when each lands. Base's 500 listings are more than
+one Safe transaction should carry in a block of 40M gas: list them in parts, each part's addresses
 comma-separated in `V5_WHITELIST`. Safe mode
 labels each with its trust tier:
 
 ```bash
 # owner is a key you hold (testnets and local forks only; a contract owner such as the mainnet Safe cannot sign, and
-# propose then reverts with OwnerIsContract: use safe mode)
-V5_MODE=propose V5_FACTORY=0x... V5_WHITELIST=<entries> V5_LIST=<tokens to list> \
+# list mode then reverts with OwnerIsContract: use safe mode)
+V5_MODE=list V5_FACTORY=0x... V5_WHITELIST=<entries> V5_LIST=<tokens to list> \
   V5_USDC=<the deployment's USDC> V5_USDT=<its USDT> \
   forge script script/ConfigureWeighted.s.sol --rpc-url <rpc> --account <owner key> --sender <owner> --broadcast
-# owner is a Safe: print the listing proposals as calldata to sign in the Safe app (nothing is broadcast);
+# owner is a Safe: print the listings as calldata to sign in the Safe app (nothing is broadcast);
 # V5_LIST=all on the launch run only, and unset on every later run
 V5_MODE=safe V5_FACTORY=0x... V5_WHITELIST=default V5_LIST=all forge script script/ConfigureWeighted.s.sol --rpc-url mainnet
-# 2 to 9 days later, from any account: execute every due listing
-V5_MODE=execute V5_FACTORY=0x... V5_WHITELIST=default forge script script/ConfigureWeighted.s.sol --rpc-url mainnet --account deployer --sender <any account> --broadcast
 ```
 
-`V5_MODE` is one of `propose`, `safe`, `execute` and `status`. `V5_WHITELIST` is `default` or `wide` (chain 1 only,
+`V5_MODE` is one of `list`, `safe` and `status`. `V5_WHITELIST` is `default` or `wide` (chain 1 only,
 `ListOffItsChain` elsewhere), `bnb` (chain 56 only, where the script refuses that deployment's own USDT and USDC as
 components, 18 decimals each), `base` (chain 8453 only), or comma-separated token addresses, and a list that names a
 token twice reverts
-`DuplicateEntry` (RT-24). Propose and safe mode never propose the
+`DuplicateEntry` (RT-24). List and safe mode never list the
 deployment's mint currencies as components: `V5_USDC` and `V5_USDT`, the `USDC` and `USDT` given to `DeployWeighted`,
 required off Ethereum; on Ethereum the address book's, where nothing else is accepted (A7-22).
 
-- **Propose and safe** propose a listing for each entry that is not listed and has no live proposal, skipping with the
-  reason logged: a token never listed unless `V5_LIST` names it (`V5_LIST=all` for every entry), a delisted token
-  unless `V5_RELIST` names it, a token with a listing already pending, and any entry outside the policy the script can
-  check (a token with code and 6 to 18 decimals, no mint currency). Safe mode applies the same checks, because a Safe
-  batch sends every proposal in one transaction and one the factory refuses takes the rest down with it (CR-I38).
-  Nothing on chain records that the guardian cancelled a first listing, so leave `V5_LIST` unset on a routine run and
-  a cancelled listing stays cancelled until the operator names it again (RT-06); a first listing that expired
-  unexecuted is proposed again without it (RX-39). Safe mode labels each proposal with the token's symbol (a symbol
-  that is not an ABI string shows as `?`, RT-25), its tier and its address: check the address against the coin before
-  signing.
-- **Execute** never proposes. It runs every due listing of the list, and logs why a pending one was left: not ready,
-  or expired.
-- **Status** is read-only: for every token, whether it is listed, and any pending listing with its window.
+- **List and safe** list each entry that is not listed, skipping with the reason logged: a token never listed unless
+  `V5_LIST` names it (`V5_LIST=all` for every entry), a delisted token unless `V5_RELIST` names it, and any entry
+  outside the policy the script can check (a token with code and 6 to 18 decimals, no mint currency). Safe mode
+  applies the same checks, because a Safe batch sends every listing in one transaction and one the factory refuses
+  takes the rest down with it (CR-I38). A token the guardian delisted stays delisted until the operator names it in
+  `V5_RELIST` (RT-06). Safe mode labels each listing with the token's symbol (a symbol that is not an ABI string shows
+  as `?`, RT-25), its tier and its address: check the address against the coin before signing.
+- **Status** is read-only: for every token, whether it is listed.
 
 In the Safe app, a safe mode's output becomes one Transaction Builder batch: each calldata line is one transaction to
 the factory with value 0, under a label line naming the call and the token. The Safe's threshold of signers signs it,
@@ -187,8 +180,7 @@ No bot holds a role in Xindex, so these duties have owners and deadlines. Watch 
 
 | Duty | Starts with | Deadline | Who | How |
 |---|---|---|---|---|
-| Veto a wrong listing | `ListingProposed` | before `eta` (2 days) | guardian or owner | check the token's address against the coin and the decimals recorded against the token's; `cancelListing(token)` on the factory |
-| Execute a listing | its `eta` | `eta + PROPOSAL_WINDOW`, or it expires silently | anyone, owner signers first | `V5_MODE=execute` at the eta; `listingPending(token)` says whether it can still run |
+| Undo a wrong listing | `TokenWhitelisted` with `allowed` true | before an approved creator builds an index on it | guardian or owner | check the token's address against the coin and the decimals recorded against the token's (`TokenDecimalsSet`); `delist(token)` on the factory. A listing is in force at once, and reaches only indexes created afterwards |
 | Keep an honest executor bidding | before the first rebalance | none: without one, a lone executor keeps up to the quote's tolerance of what it trades, out of the holders' value | the keeper's operator first, and anyone else who runs an executor | the keeper prices its own trades off chain from Pyth's prices on Hermes, which requires an API key (`PYTH_API_KEY`); no contract waits on it. With no bidder, a lone executor fills at the auction's last second and keeps up to the tolerance of what it trades, counted at the quote's prices, and the market's move since the start on top (CA-M5); under a quote that refuses nothing, the index's distance from its weights: 0.3 to 0.6% of an index in an ordinary week, about 5% in one fill after one coin of two doubles |
 | Start every rebalance, with a quote | `canStartRebalance()`: `earliestRebalance()` passed, which is the index's own interval after its creation for its first rebalance, and `MIN_REBALANCE_INTERVAL`, a week, after each fill | none, but an index nobody starts does not rebalance and drifts from its weights; no funds are at risk | owner or guardian, and nobody else | `startRebalance(keepMask, prices, tolerance)` through the Safe, one transaction per index: one price per component per raw unit, in one unit of account, an Ondo token at its share's price times its sValue and a Coinbase stock token at its share's price times its `multiplier()`, and a tolerance under 1e18 wide enough for the market's move over the proposal's six hours, or nothing fills and it expires. A fill must then bring in, at those prices, at least `1 − tolerance` of what it takes out, so an executor alone keeps at most the tolerance of what it trades, counted at the quote's prices, which are fixed at the start: after the market moves, a fill can cost the index the tolerance and that move on top (CA-M5). A quote only refuses: a wrong one stops its own proposal, as a cancel does. An index near its weights offers a fill nothing, and its auction expires unfilled |
 | Replace a proposal | a quote gone stale, or a keep needed after the start | before a lone fill at the auction's end: the 2 hours of notice and the 4 of auction | guardian or owner | one Safe transaction: `cancelRebalance(proposalId)`, naming the proposal the signers read (`RebalanceStarted`'s id, `proposalCount()`), then `startRebalance(keepMask, prices, tolerance)`. If the other role has replaced that proposal by the time the transaction lands, the cancel reverts `StaleProposal` and the batch with it, where a plain `cancelRebalance()` would cancel the newer, reviewed proposal and post an older quote over it (CA-S02) |
@@ -303,22 +295,19 @@ OWNER=<Safe> GUARDIAN=<guardian> UNIVERSAL_ROUTER=0x3A9D48AB9751398BbFa63ad67599
   forge script script/DeployWeighted.s.sol --rpc-url sepolia --account sepolia-deployer --sender $DEPLOYER --broadcast \
   --gas-estimate-multiplier 900
 
-# 3. print the listing proposals and sign them as one batch in the Safe app
+# 3. print the listings and sign them as one batch in the Safe app; they are in force once it executes
 V5_MODE=safe V5_FACTORY=<factory> V5_WHITELIST=<logged by create> V5_LIST=all \
   V5_USDC=<tUSDC logged by create> V5_USDT=<the second test stablecoin> \
   forge script script/ConfigureWeighted.s.sol --rpc-url sepolia
 
-# 4. 2 to 9 days later, from any account
-V5_MODE=execute V5_FACTORY=<factory> V5_WHITELIST=<same> forge script script/ConfigureWeighted.s.sol --rpc-url sepolia --account sepolia-deployer --sender $DEPLOYER --broadcast --gas-estimate-multiplier 900
-
-# 5. the owner approves each wallet that creates indexes, signed in the Safe app; nobody can create one before
+# 4. the owner approves each wallet that creates indexes, signed in the Safe app; nobody can create one before
 cast calldata "setApprovedCreator(address,bool)" <wallet> true
 cast call <factory> "isApprovedCreator(address)(bool)" <wallet> --rpc-url $SEPOLIA_RPC_URL
 ```
 
 Add `--verify` with `ETHERSCAN_API_KEY` set to verify the contracts, so testers can call `drip()` from Etherscan.
-`USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. Timing is mainnet's: listings take 2
-days, and a rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice
+`USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. Timing is mainnet's: a listing is in force at once,
+and a rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice
 and a 4-hour auction, as on mainnet, opened only by the owner or the guardian with a quote; a fill names its units and
 is held to that quote. The test pools are shallow and nobody arbitrages them, so zap prices on this market say nothing
 about mainnet. `test/fork/WeightedExecutorV3.sol` fills auctions through SwapRouter02; it is a test fixture without

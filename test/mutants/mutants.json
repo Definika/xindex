@@ -805,6 +805,32 @@
     ]
   },
   {
+    "id": "LT1",
+    "what": "listToken without the owner check, so anyone lists a token",
+    "origin": "CLAUDE.md, No admin power over funds: the owner lists",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/WeightedIndexFactory.t.sol",
+    "edits": [
+      {
+        "old": "    function listToken(address token) external onlyOwner {\n",
+        "new": "    function listToken(address token) external {\n"
+      }
+    ]
+  },
+  {
+    "id": "LT2",
+    "what": "listToken lists a listed token again, pushing it twice onto the whitelist",
+    "origin": "CLAUDE.md, Listings: a token is listed once",
+    "file": "src/WeightedIndexFactory.sol",
+    "test": "test/WeightedIndexFactory.t.sol",
+    "edits": [
+      {
+        "old": "        if (isWhitelisted[token]) revert AlreadyListed(token);\n        // Read once, here,",
+        "new": "        // Read once, here,"
+      }
+    ]
+  },
+  {
     "id": "Q1",
     "what": "a fill is never checked against its proposal's quote",
     "origin": "docs/design/rebalance.md, section 10: the quote posted with a start",

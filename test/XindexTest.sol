@@ -55,12 +55,10 @@ abstract contract XindexTest is Test {
         factory.setApprovedCreator(account, true);
     }
 
-    /// @dev Lists `token`, through the full listing delay.
+    /// @dev Lists `token`, by the owner's call.
     function _listWith(address token) internal {
         vm.prank(owner);
-        factory.proposeListing(token);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(token);
+        factory.listToken(token);
     }
 
     /// @dev `tokens` at `units` per whole index token, the weights shared equally, the remainder to the first.

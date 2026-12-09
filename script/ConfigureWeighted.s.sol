@@ -11,43 +11,39 @@ import {Listings} from "./Listings.sol";
 import {ScriptLists} from "./ScriptLists.sol";
 import {ScriptUtils} from "./ScriptUtils.sol";
 
-/// @notice Drives the listing flow on `WeightedIndexFactory`. The script never lists a token on its own: a token
-///         never listed gets a proposal only when named in V5_LIST, and a delisted one only when named in V5_RELIST,
-///         so a listing the guardian cancelled is not proposed again by a routine run (RT-06). Execute mode never
-///         proposes.
+/// @notice Drives the listings of `WeightedIndexFactory`, where the owner's `listToken` lists a token at once. The
+///         script never lists a token on its own: a token never listed is listed only when named in V5_LIST, and a
+///         delisted one only when named in V5_RELIST, so a token the guardian delisted is not listed again by a
+///         routine run (RT-06).
 ///
 ///   Listings, for an owner that is a key you hold (testnets and local forks; a contract owner cannot sign, and this
 ///   reverts with OwnerIsContract: use `safe`):
-///     V5_MODE=propose V5_FACTORY=0x... V5_WHITELIST=<tokens> V5_LIST=<tokens> V5_USDC=0x... V5_USDT=0x... \
+///     V5_MODE=list V5_FACTORY=0x... V5_WHITELIST=<tokens> V5_LIST=<tokens> V5_USDC=0x... V5_USDT=0x... \
 ///       forge script script/ConfigureWeighted.s.sol --rpc-url <rpc> --account <owner key> --sender <owner> --broadcast
-///   Listings for a Safe owner: log each `proposeListing` calldata to sign in the Safe app, each to the factory with no
+///   Listings for a Safe owner: log each `listToken` calldata to sign in the Safe app, each to the factory with no
 ///   value, under a line naming the token, its tier and its address. Nothing is broadcast:
 ///     V5_MODE=safe V5_FACTORY=0x... V5_WHITELIST=default V5_LIST=all forge script script/ConfigureWeighted.s.sol \
 ///       --rpc-url mainnet
-///   Execute, from any account, between LISTING_DELAY and LISTING_DELAY + PROPOSAL_WINDOW later: `execute` runs every
-///   due listing of the list.
 ///
 /// Env:
-///   V5_MODE       `propose`, `safe`, `execute`, or `status` (read-only: what is listed and pending, per token).
+///   V5_MODE       `list`, `safe`, or `status` (read-only: what is listed, per token).
 ///   V5_FACTORY    Deployed WeightedIndexFactory.
 ///   V5_WHITELIST  `default` for the first four of `Listings`, `wide` for the rest (both chain 1 only), `bnb` for the
 ///                 BNB Chain list of `BnbChainAddresses` (chain 56 only), `base` for the Base list of `BaseAddresses`
 ///                 (chain 8453 only), or comma-separated token addresses.
-///   V5_LIST       Optional. Tokens never listed that propose and safe mode may propose: comma-separated addresses, or
-///                 `all` for every token of the list. Leave it unset on a routine run.
-///   V5_RELIST     Optional. Comma-separated delisted tokens that propose and safe mode may list again.
-///   V5_USDC, V5_USDT  The deployment's mint currencies, the USDC and USDT DeployWeighted was given, which propose and
-///                 safe mode never propose as components (A7-22). Required off Ethereum and BNB Chain; on those two
+///   V5_LIST       Optional. Tokens never listed that list and safe mode may list: comma-separated addresses, or `all`
+///                 for every token of the list. Leave it unset on a routine run.
+///   V5_RELIST     Optional. Comma-separated delisted tokens that list and safe mode may list again.
+///   V5_USDC, V5_USDT  The deployment's mint currencies, the USDC and USDT DeployWeighted was given, which list and
+///                 safe mode never list as components (A7-22). Required off Ethereum and BNB Chain; on those two
 ///                 they default to the chain's address book, and nothing else is accepted there.
 contract ConfigureWeighted is Script {
     /// @notice What `status` found for one token.
     /// @param token The token.
     /// @param listed Whether it is whitelisted.
-    /// @param eta When its pending listing becomes executable, or 0 when none is pending.
     struct Report {
         address token;
         bool listed;
-        uint256 eta;
     }
 
     /// @notice Fewest and most decimals the whitelist policy accepts for a component.
@@ -74,20 +70,18 @@ contract ConfigureWeighted is Script {
         address[] memory firstListings = resolveFirstListings(vm.envOr("V5_LIST", string("")), list);
         address[] memory relist = parseAddresses(vm.envOr("V5_RELIST", string("")));
         string memory mode = vm.envString("V5_MODE");
-        bool proposes = ScriptUtils.same(mode, "propose");
-        if (proposes || ScriptUtils.same(mode, "safe")) {
-            // Both modes propose, so both refuse the same mint currencies as components (A7-22).
+        bool lists = ScriptUtils.same(mode, "list");
+        if (lists || ScriptUtils.same(mode, "safe")) {
+            // Both modes list, so both refuse the same mint currencies as components (A7-22).
             address[2] memory currencies = _mintCurrencies();
-            if (proposes) {
-                propose(factory, list, firstListings, relist, currencies);
+            if (lists) {
+                listTokens(factory, list, firstListings, relist, currencies);
                 return;
             }
             (bytes[] memory calls, string[] memory labels) =
                 safeCalldata(factory, list, firstListings, relist, currencies);
             console2.log("Safe transactions to the factory, value 0:", address(factory));
             _logCalls(calls, labels);
-        } else if (ScriptUtils.same(mode, "execute")) {
-            execute(factory, list);
         } else if (ScriptUtils.same(mode, "status")) {
             status(factory, list);
         } else {
@@ -140,10 +134,10 @@ contract ConfigureWeighted is Script {
     // Listings
     // ---------------------------------------------------------------------
 
-    /// @notice Owner only. Proposes a listing for every token of the list that is never listed and named in
-    ///         `firstListings`, or delisted and named in `relist`, with nothing pending for it; anything else is skipped
-    ///         with its reason logged. Reverts OwnerIsContract when the owner cannot sign.
-    function propose(
+    /// @notice Owner only. Lists every token of the list that is never listed and named in `firstListings`, or
+    ///         delisted and named in `relist`; anything else is skipped with its reason logged. Reverts OwnerIsContract
+    ///         when the owner cannot sign.
+    function listTokens(
         IWeightedIndexFactory factory,
         address[] memory list,
         address[] memory firstListings,
@@ -155,13 +149,13 @@ contract ConfigureWeighted is Script {
         vm.startBroadcast();
         for (uint256 i = 0; i < list.length; ++i) {
             if (!_shouldList(factory, list[i], firstListings, relist, currencies)) continue;
-            factory.proposeListing(list[i]);
-            console2.log("proposed a listing", list[i]);
+            factory.listToken(list[i]);
+            console2.log("listed", list[i]);
         }
         vm.stopBroadcast();
     }
 
-    /// @notice Any account, nothing broadcast. For a Safe owner: the `proposeListing` calldata of every token `propose`
+    /// @notice Any account, nothing broadcast. For a Safe owner: the `listToken` calldata of every token `listTokens`
     ///         would submit, and a label for each naming the token's symbol, its tier and its address (RT-06).
     function safeCalldata(
         IWeightedIndexFactory factory,
@@ -182,9 +176,9 @@ contract ConfigureWeighted is Script {
         count = 0;
         for (uint256 i = 0; i < list.length; ++i) {
             if (!chosen[i]) continue;
-            calls[count] = abi.encodeCall(IWeightedIndexFactory.proposeListing, (list[i]));
+            calls[count] = abi.encodeCall(IWeightedIndexFactory.listToken, (list[i]));
             labels[count] = string.concat(
-                "proposeListing ", ScriptUtils.symbolOf(list[i]), tierLabel(list[i]), " ", vm.toString(list[i])
+                "listToken ", ScriptUtils.symbolOf(list[i]), tierLabel(list[i]), " ", vm.toString(list[i])
             );
             ++count;
         }
@@ -205,27 +199,8 @@ contract ConfigureWeighted is Script {
         return tier == Listings.Tier.Unrecorded ? "" : string.concat(" (", Listings.tierName(tier), ")");
     }
 
-    /// @notice Any account. Executes every due listing of the list; skips everything else with the reason logged.
-    function execute(IWeightedIndexFactory factory, address[] memory list) public {
-        vm.startBroadcast();
-        for (uint256 i = 0; i < list.length; ++i) {
-            address token = list[i];
-            uint256 eta = factory.listingEta(token);
-            if (eta == 0) continue;
-            if (block.timestamp < eta) {
-                console2.log("not ready yet", token);
-            } else if (block.timestamp > eta + factory.PROPOSAL_WINDOW()) {
-                console2.log("expired, propose again", token);
-            } else {
-                factory.executeListing(token);
-                console2.log("executed", token);
-            }
-        }
-        vm.stopBroadcast();
-    }
-
-    /// @dev Whether `token` gets a proposal: not listed, nothing pending, named in V5_LIST if never listed or in
-    ///      V5_RELIST if delisted, and inside the policy. The reason is logged for everything skipped.
+    /// @dev Whether `token` is listed: not listed yet, named in V5_LIST if never listed or in V5_RELIST if delisted, and
+    ///      inside the policy. The reason is logged for everything skipped.
     function _shouldList(
         IWeightedIndexFactory factory,
         address token,
@@ -234,22 +209,11 @@ contract ConfigureWeighted is Script {
         address[2] memory currencies
     ) private view returns (bool) {
         if (factory.isWhitelisted(token)) return false;
-        uint256 eta = factory.listingEta(token);
-        if (eta != 0 && block.timestamp <= eta + factory.PROPOSAL_WINDOW()) {
-            console2.log("already pending", token);
-            return false;
-        }
         // A listing records the token's decimals and a delisting keeps them, and the policy below lists no token of
         // fewer than six. So recorded decimals tell a delisted token from one never listed.
         bool everListed = factory.decimalsOf(token) != 0;
-        // A proposal that expired unexecuted leaves its eta set, where a cancel clears it. So an expired first listing
-        // is proposed again without V5_LIST, while one the guardian cancelled still needs it (RT-06, RX-39).
-        if (!everListed && eta != 0) {
-            console2.log("expired unexecuted, proposing again", token);
-            return _followsPolicy(token, currencies);
-        }
         if (!everListed && !_contains(firstListings, token)) {
-            console2.log("skipped, never listed; name it in V5_LIST to propose its listing", token);
+            console2.log("skipped, never listed; name it in V5_LIST to list it", token);
             return false;
         }
         if (everListed && !_contains(relist, token)) {
@@ -277,7 +241,7 @@ contract ConfigureWeighted is Script {
         (bool answered, uint8 decimals) = ScriptUtils.decimalsOf(token);
         // One of Coinbase's stock tokens answers no call in an EVM without Base's precompiles, this script's own
         // under Foundry before v1.8.4: its decimals are then the address book's, which the fork suite reads from
-        // Base's node. The factory reads them from the token itself when the proposal lands.
+        // Base's node. The factory reads them from the token itself when the listing lands.
         if (!answered && block.chainid == BaseAddresses.CHAIN_ID && BaseAddresses.isStock(token)) {
             answered = true;
             decimals = BaseAddresses.STOCK_DECIMALS;
@@ -328,14 +292,12 @@ contract ConfigureWeighted is Script {
     // Status
     // ---------------------------------------------------------------------
 
-    /// @notice Any account, read-only. For every token of the list: listed or not, and any pending listing with its
-    ///         window.
+    /// @notice Any account, read-only. For every token of the list: listed or not.
     function status(IWeightedIndexFactory factory, address[] memory list)
         public
         view
         returns (Report[] memory reports)
     {
-        uint256 window = factory.PROPOSAL_WINDOW();
         reports = new Report[](list.length);
         for (uint256 i = 0; i < list.length; ++i) {
             address token = list[i];
@@ -343,9 +305,6 @@ contract ConfigureWeighted is Script {
             report.token = token;
             report.listed = factory.isWhitelisted(token);
             console2.log(token, report.listed ? "listed" : "not listed");
-            report.eta = factory.listingEta(token);
-            if (report.eta == 0) continue;
-            console2.log("  listing pending from %s until %s", report.eta, report.eta + window);
         }
     }
 

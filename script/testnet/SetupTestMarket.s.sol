@@ -30,7 +30,7 @@ import {FaucetToken} from "./FaucetToken.sol";
 ///   2. MARKET_MODE=seed MARKET_TOKENS=<addresses logged by create> forge script ... --broadcast
 ///      Adds liquidity: the WETH pools from the deployer's ether, the tUSDC pools from its tUSDC.
 ///
-/// Deploy the Xindex factory and propose the listings once `seed` has run. The pools only need liquidity before anyone
+/// Deploy the Xindex factory and list the tokens once `seed` has run. The pools only need liquidity before anyone
 /// mints or burns through them.
 ///
 /// Env:

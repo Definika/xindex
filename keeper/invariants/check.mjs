@@ -243,8 +243,6 @@ export const FACTORY_NOTICES = Object.freeze([
   "GuardianSet",
   "OwnershipTransferStarted",
   "OwnershipTransferred",
-  "ListingProposed",
-  "ListingCancelled",
   "TokenWhitelisted",
   "TokenDecimalsSet",
   "FeePolicySet",

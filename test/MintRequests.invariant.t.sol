@@ -259,13 +259,9 @@ contract MintRequestsInvariantTest is Test {
         factory.setApprovedCreator(address(this), true);
         for (uint256 i = 0; i < 2; ++i) {
             components[i] = address(new MockERC20("C", "C", 18));
-            factory.proposeListing(components[i]);
+            factory.listToken(components[i]);
         }
         vm.stopPrank();
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        for (uint256 i = 0; i < 2; ++i) {
-            factory.executeListing(components[i]);
-        }
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
         for (uint256 i = 0; i < 2; ++i) {
             specs[i] = IWeightedIndexFactory.ComponentSpec({token: components[i], weight: 5000, units: 100e18});

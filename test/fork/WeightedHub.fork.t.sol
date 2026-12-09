@@ -117,11 +117,7 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
 
         address[] memory tokens = Listings.all();
         for (uint256 i = 0; i < tokens.length; ++i) {
-            factory.proposeListing(tokens[i]);
-        }
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        for (uint256 i = 0; i < tokens.length; ++i) {
-            factory.executeListing(tokens[i]);
+            factory.listToken(tokens[i]);
         }
     }
 

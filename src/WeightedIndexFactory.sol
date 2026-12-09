@@ -14,11 +14,12 @@ import {WeightedHub} from "./WeightedHub.sol";
 /// @notice An account the owner approved creates an index here, choosing each component's weight. Components come
 ///         from a curated whitelist. See {IWeightedIndexFactory}.
 /// @dev Roles
-///      - The owner proposes listings and guardian changes, approves who may create an index, delists, and hands over
+///      - The owner lists tokens, proposes guardian changes, approves who may create an index, delists, and hands over
 ///        ownership.
-///      - A listing takes effect LISTING_DELAY after it is proposed; a guardian change, GUARDIAN_DELAY after. Either
-///        must be executed within PROPOSAL_WINDOW of becoming ready, or proposed again.
-///      - The guardian can cancel pending listings and delist. It keeps that power while its replacement is pending.
+///      - A listing takes effect at once: it reaches only indexes created afterwards, by wallets the owner approved. A
+///        guardian change takes effect GUARDIAN_DELAY after it is proposed, and must be executed within
+///        PROPOSAL_WINDOW of becoming ready, or proposed again.
+///      - The guardian can delist. It keeps that power while its replacement is pending.
 ///        It can cancel its own removal, but the owner can still replace it with another address.
 ///      - Owner and guardian alone start a rebalance on any index, each start posting the quote its fills are held to,
 ///        and cancel one. A start may leave chosen components untouched.
@@ -96,7 +97,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     uint256 public constant MIN_RAW_UNITS = 1e4;
     uint256 public constant MAX_UNITS = type(uint96).max >> 10;
     uint256 public constant MAX_WHOLE_TOKENS = 1e9;
-    uint256 public constant LISTING_DELAY = 2 days;
     uint256 public constant GUARDIAN_DELAY = 7 days;
     uint256 public constant PROPOSAL_WINDOW = 7 days;
     uint256 public constant MAX_CREATOR_FEE_BPS = 100;
@@ -120,10 +120,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     mapping(address => uint256) private _whitelistPos;
     /// @inheritdoc IWeightedIndexFactory
     mapping(address token => uint8 decimals) public decimalsOf;
-    /// @inheritdoc IWeightedIndexFactory
-    mapping(address token => uint256 eta) public listingEta;
-    /// @dev The decimals a pending listing read from its token when it was proposed.
-    mapping(address token => uint8 decimals) private _pendingDecimals;
     /// @dev Each index's pending change of weights, and when it applies (`weightsEta`).
     mapping(address index => uint256[] weights) private _pendingWeights;
     /// @inheritdoc IWeightedIndexFactory
@@ -576,51 +572,17 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     // ---------------------------------------------------------------------
 
     /// @inheritdoc IWeightedIndexFactory
-    function proposeListing(address token) external onlyOwner {
+    function listToken(address token) external onlyOwner {
         if (token.code.length == 0) revert NotAContract(token);
+        if (isWhitelisted[token]) revert AlreadyListed(token);
         // Read once, here, and never again: it bounds the units an index may start this token with, and the factory
-        // calls no token after this (RT-01). The proposal's delay makes it public before it counts.
+        // calls no token after this (RT-01). The owner's own call, so nothing here can be re-entered to its profit.
         // aderyn-fp-next-line(reentrancy-state-change)
         uint8 decimals = IERC20Metadata(token).decimals();
         if (decimals > MAX_DECIMALS) revert InvalidDecimals(token, decimals);
-        _proposeListing(token, decimals);
-    }
-
-    /// @dev Records a listing proposal, with the decimals the caller just read from the token.
-    function _proposeListing(address token, uint8 decimals) internal {
-        if (isWhitelisted[token]) revert AlreadyListed(token);
-        uint256 pending = listingEta[token];
-        if (pending != 0 && block.timestamp <= pending + PROPOSAL_WINDOW) revert ListingPending(token, pending);
-
-        uint256 eta = block.timestamp + LISTING_DELAY;
-        listingEta[token] = eta;
-        _pendingDecimals[token] = decimals;
-        emit ListingProposed(token, eta, decimals);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function cancelListing(address token) external onlyOwnerOrGuardian {
-        if (listingEta[token] == 0) revert NoPendingListing(token);
-        delete listingEta[token];
-        delete _pendingDecimals[token];
-        emit ListingCancelled(token);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function executeListing(address token) external {
-        uint256 eta = listingEta[token];
-        if (eta == 0) revert NoPendingListing(token);
-        if (block.timestamp < eta) revert ListingNotReady(token, eta);
-        if (block.timestamp > eta + PROPOSAL_WINDOW) revert ListingExpired(token, eta + PROPOSAL_WINDOW);
-
-        uint8 decimals = _pendingDecimals[token];
-        delete listingEta[token];
-        delete _pendingDecimals[token];
         decimalsOf[token] = decimals;
         emit TokenDecimalsSet(token, decimals);
 
-        // The token is never already whitelisted here: a proposal is refused for a whitelisted token (AlreadyListed),
-        // and only this function whitelists one, clearing its proposal as it does.
         isWhitelisted[token] = true;
         _whitelist.push(token);
         _whitelistPos[token] = _whitelist.length;
@@ -763,12 +725,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     /// @inheritdoc IWeightedIndexFactory
     function maxUnitsOf(address token) external view returns (uint256) {
         return _maxUnits(decimalsOf[token]);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function listingPending(address token) external view returns (bool) {
-        uint256 eta = listingEta[token];
-        return eta != 0 && block.timestamp <= eta + PROPOSAL_WINDOW;
     }
 
     /// @inheritdoc IWeightedIndexFactory

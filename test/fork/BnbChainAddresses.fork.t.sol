@@ -554,14 +554,10 @@ contract BnbChainAddressesForkTest is Test, IRebalanceExecutor {
         assertEq(requests.USDT(), B.USDT);
     }
 
-    /// @dev Lists `tokens` on `factory`, whose owner is this test, behind the listing delay.
+    /// @dev Lists `tokens` on `factory`, whose owner is this test.
     function _list(WeightedIndexFactory factory, address[] memory tokens) internal {
         for (uint256 i = 0; i < tokens.length; ++i) {
-            factory.proposeListing(tokens[i]);
-        }
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        for (uint256 i = 0; i < tokens.length; ++i) {
-            factory.executeListing(tokens[i]);
+            factory.listToken(tokens[i]);
         }
     }
 

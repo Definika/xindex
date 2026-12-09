@@ -1124,12 +1124,11 @@ contract ScriptsTest is Test {
         for (uint256 i = 0; i < answers.length; ++i) {
             address token = address(new RawAnswersToken(answers[i], eighteen));
             assertEq(
-                _labelOf(configure, factory, token),
-                string.concat("proposeListing ", symbols[i], " ", vm.toString(token))
+                _labelOf(configure, factory, token), string.concat("listToken ", symbols[i], " ", vm.toString(token))
             );
         }
         address genuine = address(new RawAnswersToken(abi.encode("RAW"), eighteen));
-        assertEq(_labelOf(configure, factory, genuine), string.concat("proposeListing RAW ", vm.toString(genuine)));
+        assertEq(_labelOf(configure, factory, genuine), string.concat("listToken RAW ", vm.toString(genuine)));
     }
 
     /// @dev A read of a token's symbol or decimals is bounded twice over. It keeps the answer's first 256 bytes, so an
@@ -1144,14 +1143,14 @@ contract ScriptsTest is Test {
             long[i] = "A";
         }
         address verbose = address(new RawAnswersToken(abi.encode(string(long)), abi.encode(uint256(18))));
-        assertEq(_labelOf(configure, factory, verbose), string.concat("proposeListing ? ", vm.toString(verbose)));
+        assertEq(_labelOf(configure, factory, verbose), string.concat("listToken ? ", vm.toString(verbose)));
         bytes memory fits = new bytes(192);
         for (uint256 i = 0; i < fits.length; ++i) {
             fits[i] = "B";
         }
         address wordy = address(new RawAnswersToken(abi.encode(string(fits)), abi.encode(uint256(18))));
         assertEq(
-            _labelOf(configure, factory, wordy), string.concat("proposeListing ", string(fits), " ", vm.toString(wordy))
+            _labelOf(configure, factory, wordy), string.concat("listToken ", string(fits), " ", vm.toString(wordy))
         );
 
         uint256 before = gasleft();

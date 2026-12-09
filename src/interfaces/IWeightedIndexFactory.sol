@@ -86,13 +86,9 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     event MintingPaused(address indexed index, address indexed by);
     /// @notice The owner lifted the pause on `index`, or the pause on every index when `index` is zero.
     event MintingResumed(address indexed index);
-    /// @notice The owner proposed listing `token`, which reports `decimals`, executable from `eta`.
-    event ListingProposed(address indexed token, uint256 eta, uint8 decimals);
-    /// @notice A pending listing was cancelled.
-    event ListingCancelled(address indexed token);
     /// @notice `token` was listed (`allowed`) or delisted.
     event TokenWhitelisted(address indexed token, bool allowed);
-    /// @notice `token`'s listing took effect with `decimals`, which bound the units an index may start it with.
+    /// @notice `token` was listed with `decimals`, which bound the units an index may start it with.
     event TokenDecimalsSet(address indexed token, uint8 decimals);
     /// @notice The owner proposed `newGuardian`, executable from `eta`.
     event GuardianProposed(address indexed newGuardian, uint256 eta);
@@ -126,14 +122,6 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     error NotAContract(address token);
     /// @notice `token` reports more than 18 decimals.
     error InvalidDecimals(address token, uint8 decimals);
-    /// @notice `token` already has a listing that has not expired, executable from `eta`.
-    error ListingPending(address token, uint256 eta);
-    /// @notice `token` has no pending listing.
-    error NoPendingListing(address token);
-    /// @notice `token`'s listing is executable from `eta`.
-    error ListingNotReady(address token, uint256 eta);
-    /// @notice `token`'s listing expired at `deadline`; propose it again.
-    error ListingExpired(address token, uint256 deadline);
     /// @notice `token` is not whitelisted.
     error NotWhitelisted(address token);
     /// @notice `token` is already whitelisted.
@@ -212,20 +200,17 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice Longest rebalance interval an index can be created with. Only the factory checks it.
     function MAX_REBALANCE_INTERVAL() external view returns (uint256);
 
-    /// @notice Delay before a listing can be executed.
-    function LISTING_DELAY() external view returns (uint256);
-
     /// @notice Delay before a guardian change can be executed.
     function GUARDIAN_DELAY() external view returns (uint256);
 
-    /// @notice How long a proposal stays executable after its delay.
+    /// @notice How long a guardian change or a change of weights stays executable after its delay.
     function PROPOSAL_WINDOW() external view returns (uint256);
 
     /// @notice The `WeightedHub` every index is a clone of.
     function IMPLEMENTATION() external view returns (address);
 
-    /// @notice The guardian: cancels listings, rebalances and its own removal, delists, and starts rebalances early or
-    ///         with a keep mask. Zero when there is none.
+    /// @notice The guardian: with the owner, starts every rebalance with a quote, with a keep mask if it chooses; cancels
+    ///         rebalances and its own removal; delists. Zero when there is none.
     function guardian() external view returns (address);
 
     /// @notice The proposed guardian; zero when no change was proposed. Stays set after the proposal expires: read
@@ -245,20 +230,13 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice Every whitelisted token, in no particular order.
     function whitelistedTokens() external view returns (address[] memory);
 
-    /// @notice `token`'s decimals as read when its listing was proposed; zero for a token never listed. Delisting
+    /// @notice `token`'s decimals as read when it was listed; zero for a token never listed. Delisting
     ///         keeps them. They only bound the units an index may start with ({maxUnitsOf}).
     function decimalsOf(address token) external view returns (uint8);
 
     /// @notice Most raw units of `token` an index may start with: MAX_WHOLE_TOKENS whole tokens at its listed decimals,
     ///         capped at MAX_UNITS.
     function maxUnitsOf(address token) external view returns (uint256);
-
-    /// @notice When `token`'s pending listing becomes executable; zero when none was proposed. Stays set after it
-    ///         expires: read {listingPending}.
-    function listingEta(address token) external view returns (uint256);
-
-    /// @notice Whether `token` has a listing that can still be executed or is waiting out its delay.
-    function listingPending(address token) external view returns (bool);
 
     /// @notice Whether a guardian change can still be executed or is waiting out its delay.
     function guardianChangePending() external view returns (bool);
@@ -420,15 +398,9 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
         uint256 creationFee_
     ) external;
 
-    /// @notice Owner only. Proposes listing `token`. Its decimals are read and recorded now. Anyone can execute it
-    ///         from LISTING_DELAY later, within PROPOSAL_WINDOW. A listing reaches only indexes created afterwards.
-    function proposeListing(address token) external;
-
-    /// @notice Owner or guardian. Cancels `token`'s pending listing.
-    function cancelListing(address token) external;
-
-    /// @notice Anyone. Executes `token`'s listing once its delay has passed and before it expires.
-    function executeListing(address token) external;
+    /// @notice Owner only. Lists `token` at once, reading and recording its decimals. A listing reaches only indexes
+    ///         created afterwards, and only wallets the owner approved create one; the owner or guardian delists.
+    function listToken(address token) external;
 
     /// @notice Owner or guardian. Removes `token` from the whitelist; existing indexes keep it.
     function delist(address token) external;
