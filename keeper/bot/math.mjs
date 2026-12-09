@@ -20,26 +20,6 @@ export function usdToUsdcCeil(usd, decimals = 6) {
   return BigInt(Math.ceil(usd * 1e6)) * 10n ** BigInt(decimals - 6);
 }
 
-/// `IPythPrices.FeedKind.Token`: a feed that prices the token itself.
-export const TOKEN_FEED = 1;
-
-/// `IPythPrices.FeedKind.SharesOracle`: a feed that prices a share of the stock an Ondo token stands for sValue of,
-/// the factory's reader taking the sValue from Ondo's oracle. The bot values such a leg as it values every
-/// share-priced one, at the share's price times the sValue it reads itself, once settled (bot/svalues.mjs).
-export const SHARES_ORACLE_FEED = 4;
-
-/// The id the bot values a leg at, from the factory's feed for it (`{id, kind}`), lowercased, or null for a leg it
-/// leaves alone: a token's own price counts, and an Ondo share's only where `sharePricedIds` names the id, since only
-/// those does bot/svalues.mjs turn into the token's at its sValue. A vault's or a multiplier token's feed prices what
-/// the bot cannot turn into the token's value, so such a leg is left alone (RX-2).
-export function valuedFeedId(feed, sharePricedIds) {
-  const id = feed.id.toLowerCase();
-  const kind = Number(feed.kind);
-  if (kind === TOKEN_FEED) return id;
-  if (kind === SHARES_ORACLE_FEED && sharePricedIds.includes(id)) return id;
-  return null;
-}
-
 /// The float's raw units, `decimals` of them, in dollars.
 export const usdcUsd = (raw, decimals = 6) => Number(raw) / 10 ** decimals;
 
@@ -163,10 +143,6 @@ export const freshPrice = (p, now, freshSeconds, maxConfBps) =>
   BigInt(p.publishTime) >= BigInt(now) - BigInt(freshSeconds) &&
   BigInt(p.conf) * BPS <= BigInt(p.price) * BigInt(maxConfBps);
 
-/// The gas limit a start is sent with. A start is a plain call that reads no feed: it cost 94,000 gas on a
-/// hundred-coin index, and is run with exactly this limit at its block before it is sent.
-export const START_GAS_LIMIT = 250_000n;
-
 /// The most a settlement can pay its executor, in dollars: what it sends out less what it takes in, each leg at
 /// `prices[i]`, the keeper's price of that leg, or null for a leg left alone, which moves nothing; before any route's
 /// loss and gas. At the auction's last second, where the bar is lowest, it bounds what any fill of it pays, so a fill or
@@ -198,17 +174,17 @@ export const requestStrikeKeys = (id, request) => [
   ...(request ? [`requester:${request.requester.toLowerCase()}`, `index:${request.index.toLowerCase()}`] : []),
 ];
 
-/// The ready indexes whose start is simulated this round: the `cap` richest by `tvl`, and the rest (RX-34).
+/// The auctions not open yet that are simulated this round: the `cap` richest by `tvl`, and the rest (RX-34).
 export function startsToCheck(ready, cap) {
   const sorted = [...ready].sort((a, b) => b.tvl - a.tvl);
   return { chosen: sorted.slice(0, cap), rest: sorted.slice(cap) };
 }
 
 /// Where the start check finds an index with no auction open, `T` being the next block's timestamp, as {auctionOpen}
-/// takes it: "ready" when a start may be sent now; "notice" when a proposal waits out its notice, a fill nobody checks
-/// until it opens; "soon" when a start may be sent within `lead` seconds (PRESTOCK_LEAD_SECONDS, zero turning it off);
-/// otherwise null. The needs of a "notice" or "soon" auction go on the restock's board ahead of it, so the stock its
-/// fill wants has arrived when it opens, and is not sent home while it waits (RZ-3).
+/// takes it: "ready" when its owner or guardian may start it now; "notice" when a proposal waits out its notice, a
+/// fill nobody checks until it opens; "soon" when a start may be sent within `lead` seconds (PRESTOCK_LEAD_SECONDS,
+/// zero turning it off); otherwise null. The needs of each such auction go on the restock's board ahead of it, so the
+/// stock its fill wants has arrived when it opens, and is not sent home while it waits (RZ-3).
 export function startStage({ can, eta, earliest, T, lead }) {
   if (can) return "ready";
   if (eta !== 0n && T < eta) return "notice";
@@ -216,12 +192,21 @@ export function startStage({ can, eta, earliest, T, lead }) {
   return null;
 }
 
-/// What a fill costs in dollars: its gas at the next block's base fee plus the tip, `value`, the gas coin it carries,
-/// which is Pyth's fee for the update an auction fill posts on a factory with an oracle, and `l1Fee`, what an OP Stack
-/// chain (Base) charges on top for posting the transaction's data to Ethereum, all in the gas coin's wei at `ethUsd`,
-/// that coin's price (ETH's, or BNB's on BNB Chain). No call of the hub takes ether.
-export const fillCostUsd = ({ used, nextBase, tip, ethUsd, value = 0n, l1Fee = 0n }) =>
-  (Number(used * (nextBase + tip) + value + l1Fee) / 1e18) * ethUsd;
+/// What a fill costs in dollars: its gas at the next block's base fee plus the tip, and `l1Fee`, what an OP Stack chain
+/// (Base) charges on top for posting the transaction's data to Ethereum, both in the gas coin's wei at `ethUsd`, that
+/// coin's price (ETH's, or BNB's on BNB Chain). No fill carries ether.
+export const fillCostUsd = ({ used, nextBase, tip, ethUsd, l1Fee = 0n }) => (Number(used * (nextBase + tip) + l1Fee) / 1e18) * ethUsd;
+
+/// The storage a simulation writes into a hub to open an auction whose quote no start has posted yet: a quote of one
+/// unit of account per raw unit of each of its `n` legs, at the widest tolerance, which refuses next to nothing, so the
+/// simulation sees that auction's best case. `slots` is HUB_SLOTS: `_quote` is a `uint128[]`, its length at
+/// `slots.quote` and two prices a word from `slots.quoteData`, keccak256 of that slot, the even leg's in the low half;
+/// `_quoteTolerance` is at `slots.quoteTolerance`.
+export function anyQuoteState(n, slots) {
+  const state = { [slots.quote]: BigInt(n), [slots.quoteTolerance]: WAD - 1n };
+  for (let j = 0; j < n; j += 2) state[slots.quoteData + BigInt(j / 2)] = j + 1 < n ? 1n | (1n << 128n) : 1n;
+  return state;
+}
 
 /// Calldata tokens as EIP-7623 counts them: a zero byte is one token, any other byte four.
 export function calldataTokens(hex) {

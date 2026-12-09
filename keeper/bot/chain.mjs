@@ -44,14 +44,6 @@ export const ABI = {
     "struct Result { bool success; bytes returnData; }",
     "function aggregate3Value(Call3Value[] calls) payable returns (Result[] returnData)",
   ]),
-  // The factory's price reader, through which a hub values a fill's legs at Pyth's prices (`PythPrices`).
-  prices: parseAbi([
-    "function PYTH() view returns (address)",
-    "function valueOf(address token, bool leaving) view returns (uint256)",
-    "error NoPriceFeed(address token)",
-    "error StalePrice(address token, uint256 publishTime)",
-    "error UnusablePrice(address token)",
-  ]),
   quoter: parseAbi([
     "function quoteExactInput(bytes path, uint256 amountIn) returns (uint256 amountOut, uint160[], uint32[], uint256)",
     "function quoteExactOutput(bytes path, uint256 amountOut) returns (uint256 amountIn, uint160[], uint32[], uint256)",
@@ -72,11 +64,9 @@ export const ABI = {
   v3Pool: parseAbi([
     "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
   ]),
-  // Pyth's contract. The keeper asks it to confirm a price Hermes served, and its executor posts Pyth's update to it
-  // before a fill on a factory with an oracle, whose price reader then reads the prices back.
+  // Pyth's contract, which the keeper asks to confirm a price Hermes served. No protocol contract reads it.
   pyth: parseAbi([
     "function getUpdateFee(bytes[] updateData) view returns (uint256)",
-    "function updatePriceFeeds(bytes[] updateData) payable",
     "struct Price { int64 price; uint64 conf; int32 expo; uint256 publishTime; }",
     "struct PriceFeed { bytes32 id; Price price; Price emaPrice; }",
     "function parsePriceFeedUpdates(bytes[] updateData, bytes32[] priceIds, uint64 minPublishTime, uint64 maxPublishTime) payable returns (PriceFeed[] priceFeeds)",
@@ -88,7 +78,7 @@ export const ABI = {
     "error PriceFeedNotFound()",
   ]),
 };
-const ERRORS = [...ABI.hub, ...ABI.factory, ...ABI.requests, ...ABI.executor, ...ABI.pyth, ...ABI.prices].filter((x) => x.type === "error");
+const ERRORS = [...ABI.hub, ...ABI.factory, ...ABI.requests, ...ABI.executor, ...ABI.pyth].filter((x) => x.type === "error");
 
 /// Multicall3, at one address on every chain the keeper runs on: its clock tells whether the RPC honours overrides.
 const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
@@ -285,10 +275,10 @@ export function createChain(cfg) {
       block: { number: at + 1n, time },
     });
     if (clock !== time) throw new Error("the RPC ignores eth_call block overrides: the keeper needs them");
-    const [eta, keepMask] = await call({ to: implementation, abi: ABI.hub, functionName: "pendingRebalance", args: [] }, at, {
-      state: { [implementation]: { [HUB_SLOTS.eta]: 1234n, [HUB_SLOTS.keepMask]: 5n } },
-    });
-    if (eta !== 1234n || keepMask !== 5n) throw new Error("WeightedHub's storage layout is not the one the keeper knows");
+    const layout = { state: { [implementation]: { [HUB_SLOTS.eta]: 1234n, [HUB_SLOTS.keepMask]: 5n, [HUB_SLOTS.quoteTolerance]: 7n } } };
+    const [eta, keepMask] = await call({ to: implementation, abi: ABI.hub, functionName: "pendingRebalance", args: [] }, at, layout);
+    const [, tolerance] = await call({ to: implementation, abi: ABI.hub, functionName: "rebalanceQuote", args: [] }, at, layout);
+    if (eta !== 1234n || keepMask !== 5n || tolerance !== 7n) throw new Error("WeightedHub's storage layout is not the one the keeper knows");
     // The bar one half-life into an auction, read from the hub with both overrides, is the one the bot computes: a hub
     // of another build, which the bot's units would not clear, is refused before anything is sent.
     if (cfg.fillAuctions) {

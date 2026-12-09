@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MAINNET_PRICE_IDS } from "../../bot/price-ids.mjs";
+import { BASE_PRICE_IDS, BNB_PRICE_IDS, MAINNET_PRICE_IDS } from "../../bot/price-ids.mjs";
 import { SHARE_PRICED_IDS } from "../../bot/config.mjs";
 
 const read = (path) => readFileSync(new URL(`../../../script/${path}`, import.meta.url), "utf8");
@@ -19,37 +19,54 @@ test("the keeper's price ids are the list's coins, each at its address and PythI
   assert.equal(new Set(Object.values(MAINNET_PRICE_IDS)).size, 414, "no two coins share a feed");
 });
 
-/// A feed table of PriceFeeds.sol: its ids and its kinds, in order.
-function tableOf(source, from, to) {
-  const table = source.slice(source.indexOf(`function ${from}()`), to ? source.indexOf(`function ${to}()`) : undefined);
-  const ids = [...table.matchAll(/bytes32\((0x[0-9a-f]{64})\)/g)].map((m) => m[1]);
-  const kindsList = table.slice(table.indexOf("kinds = ["), table.indexOf("];", table.indexOf("kinds = [")));
-  const kinds = [...kindsList.matchAll(/\b(?:uint8\()?([1-4])\)?(?=[,\s]|$)/g)].map((m) => Number(m[1]));
-  return { ids, kinds };
+/// The tokens of `book`'s `all()` it names one by one, in order, and every address constant of the book.
+function listOf(book) {
+  const source = read(book);
+  const all = source.slice(source.indexOf("function all()"));
+  const names = [...all.slice(0, all.indexOf("\n    }\n")).matchAll(/tokens\[\d+\] = (\w+);/g)].map((m) => m[1]);
+  const addressOf = new Map([...source.matchAll(/address internal constant (\w+) = (0x[0-9a-fA-F]{40});/g)].map((m) => [m[1], m[2].toLowerCase()]));
+  return { names, addressOf };
 }
 
-// `IPythPrices.FeedKind`: a token's own price, and a share's times the sValue Ondo's oracle holds for the token.
-const [TOKEN, SHARES_ORACLE] = [1, 4];
+const pythIds = () => new Map([...read("PythIds.sol").matchAll(/bytes32 internal constant (\w+) = (0x[0-9a-f]{64});/g)].map((m) => [m[1], m[2]]));
 
-test("the factory's Ethereum feeds are the keeper's catalogue: each listed coin at its id, a share's at its sValue", () => {
-  const { ids, kinds } = tableOf(read("PriceFeeds.sol"), "ethereum", "bnb");
-  const catalogue = Object.entries(MAINNET_PRICE_IDS);
-  assert.equal(ids.length, 414);
-  assert.equal(kinds.length, 414);
-  for (let i = 0; i < catalogue.length; ++i) {
-    const [token, id] = catalogue[i];
-    assert.equal(ids[i], id, `entry ${i}, ${token}, takes the catalogue's id`);
-    // an Ondo token at its share's feed is worth sValue shares; every other at its own
-    const kind = SHARE_PRICED_IDS.includes(id) ? SHARES_ORACLE : TOKEN;
-    assert.equal(kinds[i], kind, `entry ${i}, ${token}, is priced at its kind`);
-  }
-  assert.equal(kinds.filter((k) => k === SHARES_ORACLE).length, SHARE_PRICED_IDS.length);
+/// The coins whose Pyth feed PythIds.sol does not name, each with the coin whose feed it is, as `script/PriceFeeds.sol`
+/// named it until the factory stopped reading prices.
+const FEEDS_OFF_PYTHIDS = Object.freeze({
+  BTCB: "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43", // BTC's: Pyth has no BTCB feed
+  ZEC: "0xbe9b59d178f0d6a97ab4c343bff2aa69caa1eaae3e9048a65788c529b125bb24", // ZEC's
+  BCH: "0x3dd2b63686a450ec7290df3a1e0b583c0481f651351edfa7636f39aed55cf8a3", // BCH's
+  ASTER: "0xa903b5a82cb572397e3d47595d2889cf80513f5b4cf7a36b513ae10cc8b1e338", // ASTER's
+  STABLE: "0x98d7f32f2c26ea94c79a15df45239b7c2e04368e46f49fdbf06dd5e449374e64", // STABLE's
+  CBBTC: "0x2817d7bfe5c64b8ea956e9a26f573ef64e72e4d7891f2d6af9bcc93f7aff9a97", // cbBTC's own
+  CBETH: "0x15ecddd26d49e1a8f1de9376ebebc03916ede873447c1255d2d5891b92ce5717", // cbETH's own
+  CBDOGE: "0xdcef50dd0a4cd2dcc17e45df1676dcb336a11a61c69df7a0299b0150c672d25c", // DOGE's
 });
 
-test("BNB Chain's feeds price a share at its sValue exactly where the id is a share's, as Ethereum's do", () => {
-  const { ids, kinds } = tableOf(read("PriceFeeds.sol"), "bnb", "base");
-  assert.equal(ids.length, 366);
-  assert.equal(kinds.length, 366);
-  ids.forEach((id, i) => assert.equal(kinds[i], SHARE_PRICED_IDS.includes(id) ? SHARES_ORACLE : TOKEN, `entry ${i}`));
-  assert.equal(kinds.filter((k) => k === SHARES_ORACLE).length, SHARE_PRICED_IDS.length);
+test("BNB Chain's price ids are its list's, in order: each coin at its feed, each Ondo token at its Ethereum twin's", () => {
+  const { names, addressOf } = listOf("BnbChainAddresses.sol");
+  const ethereum = listOf("MainnetAddresses.sol").addressOf;
+  const ids = pythIds();
+  // the coin's own feed where PythIds.sol names it under another name
+  const feedName = { WBNB: "BNB", ETH: "WETH" };
+  assert.equal(names.length, 366);
+  assert.deepEqual(Object.keys(BNB_PRICE_IDS), names.map((n) => addressOf.get(n)), "the list's tokens, in its order");
+  for (const name of names) {
+    const id = BNB_PRICE_IDS[addressOf.get(name)];
+    if (name.endsWith("ON")) assert.equal(id, MAINNET_PRICE_IDS[ethereum.get(name)], `${name} takes its Ethereum twin's id`);
+    else assert.equal(id, ids.get(feedName[name] ?? name) ?? FEEDS_OFF_PYTHIDS[name], `${name} is at its coin's feed`);
+  }
+  assert.equal(Object.values(BNB_PRICE_IDS).filter((id) => SHARE_PRICED_IDS.includes(id)).length, SHARE_PRICED_IDS.length);
+});
+
+test("Base's price ids are its coins', in its list's order, and no stock token's", () => {
+  const { names, addressOf } = listOf("BaseAddresses.sol");
+  const ids = pythIds();
+  // each Coinbase Wrapped coin at its coin's feed where PythIds.sol names it
+  const feedName = { CBXRP: "XRP", CBLTC: "LTC", CBADA: "ADA" };
+  assert.equal(names.length, 22, "the coins, named one by one before the stocks' loop");
+  assert.deepEqual(Object.keys(BASE_PRICE_IDS), names.map((n) => addressOf.get(n)));
+  for (const name of names) {
+    assert.equal(BASE_PRICE_IDS[addressOf.get(name)], ids.get(feedName[name] ?? name) ?? FEEDS_OFF_PYTHIDS[name], name);
+  }
 });

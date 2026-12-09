@@ -11,8 +11,8 @@ import {IXindexErrors} from "./interfaces/IXindexErrors.sol";
 /// @notice The settlement arithmetic of `WeightedHub`, in its own contract so the hub fits the EIP-170 size limit.
 ///         See {IWeightedMath}. The settlement vectors replay it against an exact model
 ///         (`test/WeightedMath.vectors.t.sol`), and `test_theMathConstantsAreTheHubs` pins its constants to the hub's.
-/// @dev Pure: nothing here reads storage or calls anything. The gain is units alone; the two value checks take the
-///      prices they are given, the quote's and Pyth's, and can only refuse a fill the gain accepted.
+/// @dev Pure: nothing here reads storage or calls anything. The gain is units alone; the value check takes the prices
+///      it is given, the quote's, and can only refuse a fill the gain accepted.
 ///      - The executor names the new units. This contract only checks them: each leg inside its unit caps, and the
 ///        weighted gain at or above the auction's bar.
 ///      - {_backing} is the hub's `_backing` formula. So the settlement moves each leg's change in backing exactly as
@@ -33,8 +33,6 @@ contract WeightedMath is IWeightedMath {
     uint256 public constant BAR_HALF_LIFE = 12 minutes;
     /// @inheritdoc IWeightedMath
     uint256 public constant AUCTION_DURATION = 4 hours;
-    /// @inheritdoc IWeightedMath
-    uint256 public constant MAX_ORACLE_TOLERANCE = 0.02e18;
 
     uint256 private constant WAD = 1e18;
     uint256 private constant SHARE_UNIT = 1e18;
@@ -75,24 +73,6 @@ contract WeightedMath is IWeightedMath {
     ) external pure {
         (uint256 valueIn, uint256 floor) = _valueFloor(currentUnits, newUnits, prices, tolerance);
         if (valueIn < floor) revert IWeightedHub.BelowQuote(valueIn, floor);
-    }
-
-    /// @inheritdoc IWeightedMath
-    function oracleCheck(
-        uint256[] memory currentUnits,
-        uint256[] memory newUnits,
-        uint256[] memory values,
-        uint256 elapsed
-    ) external pure {
-        (uint256 valueIn, uint256 floor) = _valueFloor(currentUnits, newUnits, values, oracleToleranceAt(elapsed));
-        if (valueIn < floor) revert IWeightedHub.BelowOracleValue(valueIn, floor);
-    }
-
-    /// @inheritdoc IWeightedMath
-    function oracleToleranceAt(uint256 elapsed) public pure returns (uint256) {
-        if (elapsed > AUCTION_DURATION) revert IWeightedHub.AuctionOver(elapsed);
-        // Rounded down, against the executor.
-        return MAX_ORACLE_TOLERANCE * elapsed / AUCTION_DURATION;
     }
 
     /// @dev What the units a fill adds are worth at `prices`, and the least they may be worth: what the units it takes

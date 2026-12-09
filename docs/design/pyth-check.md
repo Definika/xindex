@@ -1,5 +1,12 @@
 # Pyth's check on a fill, and an index created on its weights
 
+**Retired on 2026-12-09.** Neither mechanism this record describes exists any more. The owner chose Reserve's way
+of pricing a rebalance: only the factory's owner or guardian starts one, each start posting their quote, and a fill
+must hold to it as it must clear the bar (`docs/design/rebalance.md`, section 10). `PythPrices`, every price feed a
+listing carried, the check on a fill (`BelowOracleValue`) and the check of a creation's weights (`OffWeights`) left
+`src/`; `audits/retired/quoted-rebalance.md` records what went and what replaced each test. What follows is the
+record as it stood, kept as history.
+
 ## The calls
 
 - **2026-11-22, about 01:45.** The owner: "i think we have to add prices", then, asked how strict, "there is no rules i

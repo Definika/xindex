@@ -83,7 +83,7 @@ contract MockWeightedExecutor is IRebalanceExecutor {
 
     function _reenter(IWeightedHub index) internal {
         delete _reentryErrors;
-        bytes[13] memory attempts = [
+        bytes[12] memory attempts = [
             abi.encodeWithSignature("issue(uint256,address)", 1, address(this)),
             abi.encodeWithSignature("issue(uint256,address,address)", 1, address(this), address(0)),
             abi.encodeCall(IWeightedHub.accrueFees, ()),
@@ -91,7 +91,6 @@ contract MockWeightedExecutor is IRebalanceExecutor {
             abi.encodeCall(IWeightedHub.redeemSkipping, (1, address(this), 1)),
             abi.encodeWithSignature("claim(address,address)", address(0), address(this)),
             abi.encodeWithSignature("claim(address,address,uint256)", address(0), address(this), 1),
-            abi.encodeWithSignature("startRebalance(uint256)", 0),
             abi.encodeWithSignature("startRebalance(uint256,uint256[],uint256)", 0, new uint256[](0), 0),
             abi.encodeWithSignature("cancelRebalance()"),
             abi.encodeWithSignature("cancelRebalance(uint256)", 1),

@@ -85,8 +85,7 @@ contract IndexZapForkTest is Test {
         }
 
         alice = _eoa(alice);
-        factory =
-            new WeightedIndexFactory(address(this), address(0), address(0), address(new WeightedMath()), address(0));
+        factory = new WeightedIndexFactory(address(this), address(0), address(new WeightedMath()));
         factory.setApprovedCreator(address(this), true);
         zap = new IndexZap(
             IIndexFactory(address(factory)), IUniversalRouter(A.UNIVERSAL_ROUTER), LocalVenues.none(), A.USDC, A.USDT

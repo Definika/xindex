@@ -134,7 +134,7 @@ contract MintRequestsTest is XindexTest {
     function _settleRebalance() internal {
         uint256 earliest = index.earliestRebalance();
         if (block.timestamp < earliest) vm.warp(earliest);
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION());
 

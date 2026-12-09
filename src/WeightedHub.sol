@@ -18,17 +18,15 @@ import {IIndexHub} from "./interfaces/IIndexHub.sol";
 import {IWeightedHub} from "./interfaces/IWeightedHub.sol";
 import {IWeightedIndexFactory} from "./interfaces/IWeightedIndexFactory.sol";
 import {IWeightedMath} from "./interfaces/IWeightedMath.sol";
-import {IPythPrices} from "./interfaces/IPythPrices.sol";
 import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 
 /// @title WeightedHub
 /// @notice An index token fully backed by its components. The components and their weights are fixed at creation.
-///         The index rebalances back toward those weights through an auction judged on units, which Pyth's prices
-///         can only refuse. See {IWeightedHub}.
+///         The index rebalances back toward those weights through an auction judged on units, under prices the
+///         factory's owner or guardian posts with each start, which can only refuse a fill. See {IWeightedHub}.
 /// @dev Deployment
 ///      - {WeightedIndexFactory} deploys each index as an EIP-1167 clone of one implementation.
-///      - The factory's constructor deploys the implementation, so `FACTORY`, `MATH` and `PRICES` can be
-///        immutables.
+///      - The factory's constructor deploys the implementation, so `FACTORY` and `MATH` can be immutables.
 ///        Immutables live in the bytecode the clones delegate to, so every clone sees the same values.
 ///      - The storage-based {ReentrancyGuard} needs no initializer: its zero slot means "not entered", so it works in
 ///        a clone. Every function that mints, burns, pays a claim or changes a rebalance shares it.
@@ -48,13 +46,12 @@ import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 ///        attack.
 ///
 ///      Prices
-///      - Issue, redeem and claims read none: they are in kind. So no feed can block an exit or misprice a mint, and
+///      - Issue, redeem and claims read none: they are in kind. So no price can block an exit or misprice a mint, and
 ///        nobody's keys stand between the holders and their coins.
-///      - A rebalance is judged on units (below), and then checked against Pyth's prices through `PRICES`, which can
-///        only refuse it: a fill must bring in, at those prices, at least what it takes less a tolerance that rises
-///        from nothing to the math's MAX_ORACLE_TOLERANCE over the auction. A price that is stale, missing or wrong
-///        can stop a fill, never pass one the units refuse. On a factory without an oracle (`PRICES` zero, never on
-///        a chain the deploy script pins) the check is not made.
+///      - No contract reads a feed. A rebalance is judged on units (below), and then against the quote the factory's
+///        owner or guardian posts with its start: a fill must bring in, at the quote's prices, at least what it takes
+///        out less the quote's tolerance. Every start carries one, and only those two roles start. A quote that is
+///        wrong, stale or hostile can stop a fill, never pass one the units refuse.
 ///
 ///      Fees
 ///      - An index charges its creator's rate plus the platform's, both fixed at creation, on every issue and redeem.
@@ -70,8 +67,9 @@ import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 ///        asks: a redeem, a claim and a rebalance never read the gate or the pause.
 ///
 ///      Rebalancing
-///      - Once the index's rebalance interval has passed, anyone can start a rebalance. After REBALANCE_DELAY of
-///        notice, an auction runs for AUCTION_DURATION.
+///      - Only the factory's owner or guardian starts a rebalance, and each start posts a quote: first once the
+///        index's rebalance interval has passed since its creation, then MIN_REBALANCE_INTERVAL after each fill.
+///        After REBALANCE_DELAY of notice, an auction runs for AUCTION_DURATION, and any contract may fill it.
 ///      - The executor names every component's new units. The index asks no price. It accepts the fill when each leg
 ///        stays inside its unit caps and the weighted gain, `Σ w · L(Δunits / units)`, is at or above the auction's
 ///        bar. `L` is a lower bound of the logarithm, so an accepted fill never lowers the weighted product of the
@@ -82,19 +80,16 @@ import {IRebalanceExecutor} from "./interfaces/IRebalanceExecutor.sol";
 ///        Among fills worth the same at the market's prices, the one that clears the highest bar is close to the one
 ///        that puts the index on its weights, not exactly it: `L` runs under the logarithm, more so on a leg that
 ///        grows much, so a fill a little short of the weights can score a little more (CA-S07). On units alone a lone
-///        executor at the auction's end keeps the whole distance. Pyth's check bounds what it keeps by the oracle's
-///        tolerance of what it trades, and competition, filling earlier at a smaller tolerance, returns the rest.
+///        executor at the auction's end would keep the whole distance. The quote bounds what it keeps by the quote's
+///        tolerance of what it trades, counted at the quote's prices, and competition, filling earlier at a higher
+///        bar, returns the rest.
 ///      - The caps do not depend on what anything is worth. One fill sends out at most MAX_TURNOVER of each
 ///        component's own units and adds at most the math's MAX_GROWTH of them (V5-M2, RX-15).
 ///      - A fill that changes nothing has no gain, so none can restart the rebalance interval for free (V5-L2). An
 ///        index with less than one whole share does not rebalance.
-///      - A fill with a keep mask restarts only MIN_REBALANCE_INTERVAL. A sliver the owner or guardian fills behind a
-///        mask cannot hold the index off for its whole interval, and a keep can be renewed a week later (XS-3).
-///      - Any other fill restarts the whole interval, however little it trades, and the least a fill can give at an
-///        auction's last second is about 4.8e-7. So where nothing else filled, or could fill (a component paused, or
-///        a quote that refuses every trade worth making), a sliver uses the interval up for strangers. The owner or
-///        guardian may start again MIN_REBALANCE_INTERVAL after any fill, so no sliver holds an index off its
-///        weights for longer than that once either acts. Before an index's first fill they wait as anyone does.
+///      - A fill restarts only MIN_REBALANCE_INTERVAL, however much or little it traded, with a keep mask or without.
+///        The least a fill can give at an auction's last second is about 4.8e-7, so a sliver could otherwise hold an
+///        index off its weights for its whole interval (RW-3), and a keep can be renewed a week on (XS-3).
 ///      - Transfer amounts come from supply and units alone. The settlement stands only if the invariant holds with
 ///        the new units, and the whole of `amountsIn` arrived on top of what the index held.
 contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable, ReentrancyGuard, IWeightedHub {
@@ -112,7 +107,6 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
     uint256 public constant MAX_TURNOVER = 0.2e18;
     address public immutable FACTORY;
     address public immutable MATH;
-    address public immutable PRICES;
 
     uint256 private constant WAD = 1e18;
     uint256 private constant BPS = 1e4;
@@ -143,9 +137,6 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
     uint128 private _scale;
     /// @dev When the streaming fee was last accrued, including accruals that owed nothing.
     uint40 private _lastAccrual;
-    /// @dev Whether the last settlement had a keep mask. If so, the next rebalance may start MIN_REBALANCE_INTERVAL
-    ///      after it, instead of the index's own interval (XS-3).
-    bool private _maskedFill;
 
     /// @inheritdoc IWeightedHub
     mapping(address account => mapping(address token => uint256 amount)) public claimOf;
@@ -166,31 +157,20 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
     /// @inheritdoc IWeightedHub
     uint256 public lastRebalance;
 
-    /// @inheritdoc IWeightedHub
-    uint256 public restartAllowedAt;
-
-    /// @dev The quote the owner or guardian posted with a start: one price per component, zero for a kept one, and
-    ///      its tolerance. It binds the fills of proposal `_quoteProposal` alone: a later proposal starts without
-    ///      it, so nothing has to clear it.
+    /// @dev The quote the owner or guardian posted with the last start: one price per component, zero for a kept
+    ///      one, and its tolerance. Every start writes it, so it binds the fills of the pending proposal alone.
     uint128[] private _quote;
     uint256 private _quoteTolerance;
-    uint256 private _quoteProposal;
 
     modifier onlyInitialized() {
         _checkInitialized();
         _;
     }
 
-    /// @param prices The contract that values a fill at Pyth's prices, or zero for a factory without an oracle.
-    // A zero `prices` is allowed on purpose: a factory without an oracle, which the deploy script refuses on mainnets.
-    // forge-lint: disable-next-item(missing-zero-check)
-    constructor(address math, address prices) {
+    constructor(address math) {
         if (math == address(0)) revert ZeroAddress();
         FACTORY = msg.sender;
         MATH = math;
-        // Zero on purpose for a factory without an oracle; the deploy script refuses that on every pinned chain.
-        // aderyn-fp-next-line(state-no-address-check)
-        PRICES = prices;
         _disableInitializers();
     }
 
@@ -554,11 +534,6 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
     // ---------------------------------------------------------------------
 
     /// @inheritdoc IWeightedHub
-    function startRebalance(uint256 keepMask) external nonReentrant onlyInitialized {
-        _start(keepMask);
-    }
-
-    /// @inheritdoc IWeightedHub
     function startRebalance(uint256 keepMask, uint256[] calldata prices, uint256 tolerance)
         external
         nonReentrant
@@ -590,22 +565,15 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
             else _quote[i] = entry;
         }
         _quoteTolerance = tolerance;
-        _quoteProposal = proposalId;
         // The factory call above is a view; nothing external can run in between.
         // forge-lint: disable-next-line(reentrancy-events)
         emit RebalanceQuoted(proposalId, posted, tolerance);
     }
 
-    /// @dev Starts a rebalance for `msg.sender` under the clock and the keep-mask rules. Its id is `proposalCount`.
+    /// @dev Starts a rebalance under the clock and the keep-mask rules, for the owner or guardian, whom
+    ///      {startRebalance} checked. Its id is `proposalCount`.
     function _start(uint256 keepMask) private {
         uint256 earliest = _earliestRebalance();
-        // Before then, the owner or guardian may still start, once MIN_REBALANCE_INTERVAL has passed since the last
-        // fill. A fill restarts the index's whole interval however little it traded, so without this a sliver would
-        // hold an index off its weights for up to a quarter, and nobody could reopen it. An index nothing has filled
-        // yet has no sliver to undo: it waits out its own interval from its creation, for them as for anyone.
-        // A view on the factory, by STATICCALL: nothing it reaches can change state, so nothing re-enters.
-        // aderyn-fp-next-line(reentrancy-state-change)
-        if (_restartsEarly(earliest)) earliest = lastRebalance + MIN_REBALANCE_INTERVAL;
         if (block.timestamp < earliest) revert RebalanceTooSoon(earliest);
         uint256 pendingEta = _eta;
         if (pendingEta != 0 && block.timestamp <= pendingEta + AUCTION_DURATION) {
@@ -613,14 +581,6 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         }
         uint256 n = _components.length;
         if (keepMask >> n != 0 || n - _countBits(keepMask) < MIN_COMPONENTS) revert InvalidKeepMask(keepMask);
-        if (
-            // A view on the factory, by STATICCALL: nothing it reaches can change state, so nothing re-enters.
-            // aderyn-fp-next-line(reentrancy-state-change)
-            (keepMask != 0 || block.timestamp < _permissionlessAt(pendingEta))
-                && !IWeightedIndexFactory(FACTORY).isOwnerOrGuardian(msg.sender)
-        ) {
-            revert Unauthorized(msg.sender);
-        }
 
         uint256 eta = block.timestamp + REBALANCE_DELAY;
         _eta = eta;
@@ -631,21 +591,13 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         emit RebalanceStarted(proposalId, rebalanceNonce + 1, msg.sender, keepMask, eta);
     }
 
-    /// @dev Whether the caller may start before `earliest`, the time a stranger may: it is not yet `earliest`, a
-    ///      fill has settled, and the caller is the factory's owner or guardian.
-    function _restartsEarly(uint256 earliest) private view returns (bool) {
-        return block.timestamp < earliest && rebalanceNonce != 0
-            && IWeightedIndexFactory(FACTORY).isOwnerOrGuardian(msg.sender);
-    }
-
-    /// @dev The earliest time anyone may start the next rebalance: the index's interval after the last settlement,
-    ///      or only MIN_REBALANCE_INTERVAL if that settlement had a keep mask, whatever mask the next start names
-    ///      (XS-3). So a sliver filled behind a mask holds the index off a week at most. And the guardian can renew a
-    ///      keep around a frozen component as soon as anyone could start without one. Any other fill, a sliver
-    ///      included, restarts the index's own interval for strangers; the owner and guardian wait only
-    ///      MIN_REBALANCE_INTERVAL after any fill ({_start}).
+    /// @dev The earliest time the owner or guardian may start the next rebalance: the index's own interval after its
+    ///      creation, and MIN_REBALANCE_INTERVAL after each fill, whatever it traded and whatever its mask. A fill
+    ///      that traded next to nothing at an auction's last second so holds the index off its weights for a week at
+    ///      most, never its whole interval (RW-3), and a keep around a frozen component can be renewed a week on
+    ///      (XS-3).
     function _earliestRebalance() private view returns (uint256) {
-        return lastRebalance + (_maskedFill ? MIN_REBALANCE_INTERVAL : _config.rebalanceInterval);
+        return lastRebalance + (rebalanceNonce == 0 ? _config.rebalanceInterval : MIN_REBALANCE_INTERVAL);
     }
 
     /// @dev How many bits `mask` sets. A keep mask must leave two components moving: one alone has nothing to trade
@@ -656,14 +608,6 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
             mask &= mask - 1;
             ++count;
         }
-    }
-
-    /// @dev The earliest time anyone, not only the owner or guardian, may start a rebalance.
-    ///      A cancel holds strangers off for REBALANCE_DELAY. So does an auction that expired unfilled (`pendingEta` is
-    ///      then the expired proposal's). This gives the owner and guardian the first move. They are never held off.
-    function _permissionlessAt(uint256 pendingEta) private view returns (uint256) {
-        uint256 afterExpiry = pendingEta == 0 ? 0 : pendingEta + AUCTION_DURATION + REBALANCE_DELAY;
-        return Math.max(restartAllowedAt, afterExpiry);
     }
 
     /// @inheritdoc IWeightedHub
@@ -680,23 +624,16 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         _cancel();
     }
 
-    /// @dev Cancels the pending rebalance for the owner or guardian, and sets when strangers may start the next.
+    /// @dev Cancels the pending rebalance, or clears one whose auction expired, for the owner or guardian.
     function _cancel() private {
-        uint256 eta = _eta;
-        if (eta == 0) revert NoPendingRebalance();
+        if (_eta == 0) revert NoPendingRebalance();
         // A view on the factory, by STATICCALL: nothing it reaches can change state, so nothing re-enters.
         // aderyn-fp-next-line(reentrancy-state-change)
         if (!IWeightedIndexFactory(FACTORY).isOwnerOrGuardian(msg.sender)) revert Unauthorized(msg.sender);
-        // Cancelling an auction that already expired only clears the stale proposal. Its expiry already holds
-        // strangers off until its deadline plus REBALANCE_DELAY. Restarting the delay from now would push that out
-        // for no reason (VR-04).
-        uint256 restartAt =
-            block.timestamp <= eta + AUCTION_DURATION ? block.timestamp + REBALANCE_DELAY : _permissionlessAt(eta);
         _clearPendingRebalance();
-        restartAllowedAt = restartAt;
         // The factory call above is a view; nothing external can run in between.
         // forge-lint: disable-next-line(reentrancy-events)
-        emit RebalanceCancelled(proposalCount, msg.sender, restartAt);
+        emit RebalanceCancelled(proposalCount, msg.sender);
     }
 
     /// @inheritdoc IWeightedHub
@@ -792,14 +729,13 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         }
     }
 
-    /// @dev Writes the settlement's new units (they carry the same scale as the old ones), records whether it had a
-    ///      keep mask, bumps the nonce and clears the pending rebalance.
+    /// @dev Writes the settlement's new units (they carry the same scale as the old ones), bumps the nonce and clears
+    ///      the pending rebalance.
     function _applyRebalance(uint256[] memory units) private returns (uint256 id) {
         uint256 n = units.length;
         for (uint256 i = 0; i < n; ++i) {
             _components[i].units = SafeCast.toUint96(units[i]);
         }
-        _maskedFill = _keepMask != 0;
         id = ++rebalanceNonce;
         lastRebalance = block.timestamp;
         _clearPendingRebalance();
@@ -869,20 +805,8 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         uint256[] memory units = _recordedUnits();
         (bar, gain, amountsOut, amountsIn) =
             IWeightedMath(MATH).settlement(elapsed, supply, scale, units, newUnits, weights, _keepMask);
-        _checkValues(elapsed, units, newUnits);
-    }
-
-    /// @dev The two checks that can only refuse what the settlement accepted. A quote posted with this proposal's
-    ///      start, at its prices. And Pyth's prices, for every fill: only the legs that move are valued, so a leg
-    ///      without a feed, or with a stale one, stops only a fill that moves it.
-    function _checkValues(uint256 elapsed, uint256[] memory units, uint256[] memory newUnits) private view {
-        if (_quoteProposal == proposalCount) {
-            IWeightedMath(MATH).quoteCheck(units, newUnits, _quotePrices(units.length), _quoteTolerance);
-        }
-        if (PRICES != address(0)) {
-            uint256[] memory values = IPythPrices(PRICES).legValues(_tokens(), units, newUnits);
-            IWeightedMath(MATH).oracleCheck(units, newUnits, values, elapsed);
-        }
+        // The quote this proposal's start posted, at its prices: it can only refuse what the settlement accepted.
+        IWeightedMath(MATH).quoteCheck(units, newUnits, _quotePrices(n), _quoteTolerance);
     }
 
     /// @dev The stored quote's prices, one per component.
@@ -1029,7 +953,7 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
 
     /// @inheritdoc IWeightedHub
     function rebalanceQuote() external view returns (uint256[] memory prices, uint256 tolerance) {
-        if (_eta == 0 || _quoteProposal != proposalCount) return (new uint256[](0), 0);
+        if (_eta == 0) return (new uint256[](0), 0);
         return (_quotePrices(_components.length), _quoteTolerance);
     }
 
@@ -1047,8 +971,7 @@ contract WeightedHub is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable,
         if (_getInitializedVersion() != 1) return false;
         if (block.timestamp < _earliestRebalance()) return false;
         uint256 pendingEta = _eta;
-        if (pendingEta != 0 && block.timestamp <= pendingEta + AUCTION_DURATION) return false;
-        return block.timestamp >= _permissionlessAt(pendingEta);
+        return pendingEta == 0 || block.timestamp > pendingEta + AUCTION_DURATION;
     }
 
     /// @inheritdoc IWeightedHub

@@ -13,17 +13,7 @@
         "internalType": "address"
       },
       {
-        "name": "pyth",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
         "name": "math",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "sharesOracle",
         "type": "address",
         "internalType": "address"
       }
@@ -162,19 +152,6 @@
   },
   {
     "type": "function",
-    "name": "MAX_WEIGHT_DEVIATION",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "MAX_WHOLE_TOKENS",
     "inputs": [],
     "outputs": [
@@ -221,19 +198,6 @@
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "PRICES",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "address",
-        "internalType": "address"
       }
     ],
     "stateMutability": "view"
@@ -339,19 +303,6 @@
   {
     "type": "function",
     "name": "cancelListing",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "cancelPriceFeed",
     "inputs": [
       {
         "name": "token",
@@ -635,19 +586,6 @@
   {
     "type": "function",
     "name": "executeListing",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "executePriceFeed",
     "inputs": [
       {
         "name": "token",
@@ -1025,42 +963,6 @@
   },
   {
     "type": "function",
-    "name": "pendingPriceFeed",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "feed",
-        "type": "tuple",
-        "internalType": "struct IPythPrices.PriceFeed",
-        "components": [
-          {
-            "name": "id",
-            "type": "bytes32",
-            "internalType": "bytes32"
-          },
-          {
-            "name": "kind",
-            "type": "uint8",
-            "internalType": "enum IPythPrices.FeedKind"
-          }
-        ]
-      },
-      {
-        "name": "eta",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "pendingWeights",
     "inputs": [
       {
@@ -1217,37 +1119,6 @@
   },
   {
     "type": "function",
-    "name": "priceFeedOf",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "tuple",
-        "internalType": "struct IPythPrices.PriceFeed",
-        "components": [
-          {
-            "name": "id",
-            "type": "bytes32",
-            "internalType": "bytes32"
-          },
-          {
-            "name": "kind",
-            "type": "uint8",
-            "internalType": "enum IPythPrices.FeedKind"
-          }
-        ]
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "proposeGuardian",
     "inputs": [
       {
@@ -1267,36 +1138,6 @@
         "name": "token",
         "type": "address",
         "internalType": "address"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "proposePriceFeed",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "feed",
-        "type": "tuple",
-        "internalType": "struct IPythPrices.PriceFeed",
-        "components": [
-          {
-            "name": "id",
-            "type": "bytes32",
-            "internalType": "bytes32"
-          },
-          {
-            "name": "kind",
-            "type": "uint8",
-            "internalType": "enum IPythPrices.FeedKind"
-          }
-        ]
       }
     ],
     "outputs": [],
@@ -1893,75 +1734,6 @@
   },
   {
     "type": "event",
-    "name": "PriceFeedCancelled",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "PriceFeedProposed",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "id",
-        "type": "bytes32",
-        "indexed": false,
-        "internalType": "bytes32"
-      },
-      {
-        "name": "kind",
-        "type": "uint8",
-        "indexed": false,
-        "internalType": "enum IPythPrices.FeedKind"
-      },
-      {
-        "name": "eta",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "PriceFeedSet",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "id",
-        "type": "bytes32",
-        "indexed": false,
-        "internalType": "bytes32"
-      },
-      {
-        "name": "kind",
-        "type": "uint8",
-        "indexed": false,
-        "internalType": "enum IPythPrices.FeedKind"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
     "name": "TokenDecimalsSet",
     "inputs": [
       {
@@ -2237,17 +2009,6 @@
   },
   {
     "type": "error",
-    "name": "InvalidPriceFeed",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      }
-    ]
-  },
-  {
-    "type": "error",
     "name": "InvalidRecipient",
     "inputs": [
       {
@@ -2317,28 +2078,12 @@
   },
   {
     "type": "error",
-    "name": "NoOracle",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "NoPendingGuardianChange",
     "inputs": []
   },
   {
     "type": "error",
     "name": "NoPendingListing",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "NoPendingPriceFeed",
     "inputs": [
       {
         "name": "token",
@@ -2415,27 +2160,6 @@
   },
   {
     "type": "error",
-    "name": "OffWeights",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "weight",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "valueShare",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
-  },
-  {
-    "type": "error",
     "name": "OwnableInvalidOwner",
     "inputs": [
       {
@@ -2483,54 +2207,6 @@
       },
       {
         "name": "maxPlatformStreamingBps",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "PriceFeedExpired",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "deadline",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "PriceFeedNotReady",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "eta",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "PriceFeedPending",
-    "inputs": [
-      {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "eta",
         "type": "uint256",
         "internalType": "uint256"
       }

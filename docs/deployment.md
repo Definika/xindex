@@ -5,9 +5,9 @@ How to deploy Xindex, operate it once deployed, and use the Sepolia test deploym
 ## Deploy
 
 Nothing below has been run on a mainnet yet. The scripts as they now are run in `test/Scripts.t.sol` and
-`test/ConfigureWeighted.t.sol`; no end-to-end run on an anvil fork has been made of the current build, which checks
-every fill and every creation against Pyth. Never put a private key in `.env`. Import the deployer key once into an
-encrypted keystore, or use a hardware wallet with `--ledger`:
+`test/ConfigureWeighted.t.sol`; no end-to-end run on an anvil fork has been made of the current build, where every
+rebalance is the owner's or guardian's and carries their quote. Never put a private key in `.env`. Import the deployer
+key once into an encrypted keystore, or use a hardware wallet with `--ledger`:
 
 ```bash
 cast wallet import deployer --interactive
@@ -39,19 +39,15 @@ Base's USDT and can replace its code, and
 `BASE_RPC_URL=... forge test --match-path 'test/fork/BaseAddresses.fork.t.sol'` passing on an archive RPC
 ([`docs/design/base.md`](design/base.md)).
 
-`PYTH` is Pyth's price contract, which every rebalance fill and every creation of the factory is checked against
-(`docs/design/pyth-check.md`). On Ethereum, BNB Chain and Base it is the chain's address book's and nothing
-else is accepted, so a mainnet factory always has an oracle; elsewhere, unset builds a factory whose fills no price
-checks, as a local test market may need. The factory deploys its price reader, `PythPrices`, with it and with Ondo's
-`SyntheticSharesOracle`, from which the reader takes each Ondo token's sValue: the script takes the address book's on
-Ethereum and BNB Chain, none on Base or off the pinned chains, nothing in the environment names it, and
-`checkDeployment` refuses a reader with another on a pinned chain (`docs/design/ondo-svalue.md`). And
-`WeightedMath` is deployed first, on its own, since the factory's init code has no room to embed it. An index
-rebalances through an auction judged on units first (`docs/design/rebalance.md`); Pyth's
-prices can only refuse a fill. A start of a rebalance is a plain call,
-so the guardian's Safe holds the role itself and sends every guardian call as an ordinary transaction:
-`startRebalance(keepMask)` and `cancelRebalance(proposalId)` on an index, and `cancelListing(token)`, `delist(token)`
-and `cancelGuardianChange()` on the factory. On Ethereum, BNB Chain and Base `DeployWeighted` refuses a guardian that is
+The factory reads no price and takes no price contract: it is built from its owner, its guardian and the math alone
+(`WeightedIndexFactory(owner, guardian, math)`). `WeightedMath` is deployed first, on its own, since the factory's
+init code has no room to embed it, and the factory's constructor deploys the hub's implementation with it. An index
+rebalances through an auction only the owner or the guardian opens, each start posting their quote, judged on units
+first and held to the quote after (`docs/design/rebalance.md`, section 10). A start carries its prices and no signed
+update, so the guardian's Safe holds the role itself and sends every guardian call as an ordinary transaction:
+`startRebalance(keepMask, prices, tolerance)` and `cancelRebalance(proposalId)` on an index, and
+`cancelListing(token)`, `delist(token)` and `cancelGuardianChange()` on the factory. The owner's Safe starts and
+cancels the same way. On Ethereum, BNB Chain and Base `DeployWeighted` refuses a guardian that is
 not a Safe of at least two signatures (`MIN_GUARDIAN_THRESHOLD`): a key, a delegated account, any other contract or a Safe
 of one signature reverts `GuardianMustBeASafe` or `GuardianThresholdTooLow` (CA-M4). A later guardian is proposed through `proposeGuardian` and takes the role
 after `GUARDIAN_DELAY`, 7 days.
@@ -74,9 +70,8 @@ Safe, neither the guardian nor the broadcasting key may be one of its signers, s
 (RZ-24); and neither role may be a market contract: the router and the PoolManager everywhere, and on a mainnet also
 every token and mint currency in the address book (CR-I37). `UNIVERSAL_ROUTER`, `USDC` and `USDT` default to
 the address book's on chains 1, 56 and 8453 (`script/MainnetAddresses.sol`, `script/BnbChainAddresses.sol`,
-`script/BaseAddresses.sol`), where any other value is rejected, and are required anywhere else; with `PYTH`, resolved
-the same way, they are the script's only market addresses, because the hub and
-factory depend on no Uniswap contract.
+`script/BaseAddresses.sol`), where any other value is rejected, and are required anywhere else; they are the script's
+only market addresses, because the hub and factory depend on no Uniswap contract.
 
 An owner that is a contract but not a Safe, such as a timelock, is refused on Ethereum unless `OWNER_IS_NOT_A_SAFE`
 names it, set to the owner's own address (A7-08): the script cannot tell who signs for such an owner, so check that
@@ -96,7 +91,7 @@ whose `FACTORY` is another). It logs the guardian's address as well; since the f
 `checkDeployment` does not read it.
 
 **The release record.** On chains 1, 56 and 8453 the script broadcasts only the build its five release hashes record:
-`FACTORY_INITCODE_HASH`, whose init code embeds the implementation's and the price reader's, `MATH_INITCODE_HASH`,
+`FACTORY_INITCODE_HASH`, whose init code embeds the implementation's, `MATH_INITCODE_HASH`,
 `ZAP_INITCODE_HASH`, `BUILDER_INITCODE_HASH` and `REQUESTS_INITCODE_HASH`. Any other build reverts `BuildNotReleased`
 (CF-5). `test_CF5_theReleaseHashesAreThisBuilds` fails until the five equal the build, and they are fixed at the
 audited commit before a mainnet broadcast.
@@ -112,15 +107,17 @@ cast calldata "setApprovedCreator(address,bool)" <wallet> true
 cast call <factory> "isApprovedCreator(address)(bool)" <wallet>
 ```
 
-On units alone an index created off its weights carries that distance from its first day and loses it to whoever
-fills its auctions: on the exact model, one last-second fill takes 15.5% of a 50/50 index created 90/10 by value. So a
-creation reverts `OffWeights` unless every component's units lie within 5% of its weight at Pyth's prices, and the
-creator posts Pyth's update first; `createAndIssue` then issues the index's first shares in the same call, the basket
-pulled from the creator (`docs/integration.md`). The approval gate stays as well. It
-is read at creation and nowhere else: withdrawing it (`setApprovedCreator(<wallet>, false)`) reaches no index that
-exists, it gives no power over funds, and an index's creator role still moves to any account, approved or not
-(`transferCreator`, `acceptCreator`), which is how a partner takes over an index the team made. The fee policy is zero
-until the owner sets one (`setFeePolicy`), and it reaches only indexes created afterwards.
+On units alone an index created off its weights carries that distance from its first day and loses it to whoever fills
+its auctions: on the exact model, one last-second fill takes 15.5% of a 50/50 index created 90/10 by value. No contract
+compares a creation's units with its weights, which would need a price. The creator starts no auction, and every fill is
+held to the quote the owner or guardian posts, so such a distance yields at most the quote's tolerance of what a fill
+trades, counted at the quote's prices fixed at the start, plus the market's move since (CA-M5); the team creates on the
+weights, at the app's prices. `createAndIssue` issues the index's first shares in the same call as its creation, the
+basket pulled from the creator (`docs/integration.md`). The approval gate stays. It is read at creation and nowhere
+else: withdrawing it (`setApprovedCreator(<wallet>, false)`) reaches no index that exists, it gives no power over funds,
+and an index's creator role still moves to any account, approved or not (`transferCreator`, `acceptCreator`), which is
+how a partner takes over an index the team made. The fee policy is zero until the owner sets one (`setFeePolicy`), and
+it reaches only indexes created afterwards.
 
 **The admission check** comes first: `script/CheckToken.s.sol` is read-only and prints one report per token for the
 Safe's signers (transfers simulated on a fork, transfer hooks, admin powers and who holds them, Uniswap depth on
@@ -133,16 +130,14 @@ CHECK=<token,...> forge script script/CheckToken.s.sol --fork-url <any evm rpc>
 ```
 
 **Listings** go through `script/ConfigureWeighted.s.sol`, or the equivalent calls through the Safe:
-`proposeListing(token)` for each coin, and `proposePriceFeed(token, feed)` for the Pyth feed
-`script/PriceFeeds.sol` names for it: the same run proposes both, and `execute` runs both once the 2-day delay has
-passed. A token without a feed can be listed but cannot be put in a new index or moved by a fill.
-`V5_WHITELIST=default` is the first four coins of `script/Listings.sol` (WETH, WBTC, LINK and UNI)
+`proposeListing(token)` for each coin, and `execute` runs each once the 2-day delay has passed. A listing carries no
+price feed. `V5_WHITELIST=default` is the first four coins of `script/Listings.sol` (WETH, WBTC, LINK and UNI)
 and `V5_WHITELIST=wide` the rest, 414 in all; on BNB Chain `V5_WHITELIST=bnb` is that chain's 366, and on Base
 `V5_WHITELIST=base` its 500. On Base the script cannot read Coinbase's stock tokens under the pinned
 Foundry, which does not run Base's precompiles: it takes their decimals from `script/BaseAddresses.sol` and still
-builds their proposals, and the factory reads the real decimals when each lands. Base's 500 listings and their 287
-feeds are more than one Safe transaction should carry in a block of 40M gas: propose them in parts, each part's
-addresses comma-separated in `V5_WHITELIST`. Safe mode
+builds their proposals, and the factory reads the real decimals when each lands. Base's 500 listings are more than
+one Safe transaction should carry in a block of 40M gas: propose them in parts, each part's addresses
+comma-separated in `V5_WHITELIST`. Safe mode
 labels each with its trust tier:
 
 ```bash
@@ -194,19 +189,18 @@ No bot holds a role in Xindex, so these duties have owners and deadlines. Watch 
 |---|---|---|---|---|
 | Veto a wrong listing | `ListingProposed` | before `eta` (2 days) | guardian or owner | check the token's address against the coin and the decimals recorded against the token's; `cancelListing(token)` on the factory |
 | Execute a listing | its `eta` | `eta + PROPOSAL_WINDOW`, or it expires silently | anyone, owner signers first | `V5_MODE=execute` at the eta; `listingPending(token)` says whether it can still run |
-| Keep an honest executor bidding | before the first rebalance | none: without one, a lone executor takes each index's distance from its weights out of the holders' value | the keeper's operator first, and anyone else who runs an executor | the keeper prices its own trades off chain from Pyth's prices on Hermes, which requires an API key (`PYTH_API_KEY`); no contract waits on it. With no bidder, a lone executor fills at the auction's last second and keeps the index's distance from its weights, which comes out of the holders' value: 0.3 to 0.6% of an index in an ordinary week, about 5% in one fill after one coin of two doubles |
-| Trigger the rebalance | `earliestRebalance()`: the index's interval after `lastRebalance`, a week after a keep-mask fill | none, but the index drifts from its weights | anyone; the keeper in `keeper/` does it when a fill would pay | `canStartRebalance()`, then `startRebalance(0)`, a plain call; an index near its weights offers a fill nothing, and its auction expires unfilled |
-| Start due rebalances with a quote | `earliestRebalance()` | none, but a plain start by anyone else comes first otherwise | guardian or owner | `startRebalance(keepMask, prices, tolerance)` through the Safe: one price per component per raw unit, in one unit of account, and a tolerance under 1e18 wide enough for the market's move over the proposal's six hours, or nothing fills and it expires. A fill must then bring in, at those prices, at least `1 − tolerance` of what it takes out, so an executor alone keeps at most the tolerance of what it trades. A quote only refuses: a wrong one stops its own proposal, as a cancel does |
-| Replace a stranger's plain start | `RebalanceStarted` with no `RebalanceQuoted` after it (`rebalanceQuote()` is empty) | before a lone fill at the auction's end: the 2 hours of notice and the 4 of auction | guardian or owner | one Safe transaction: `cancelRebalance(proposalId)`, naming the proposal the signers read (`RebalanceStarted`'s id, `proposalCount()`), then `startRebalance(keepMask, prices, tolerance)`. If the other role has replaced that proposal by the time the transaction lands, the cancel reverts `StaleProposal` and the batch with it, where a plain `cancelRebalance()` would cancel the newer, reviewed proposal and post an older quote over it (CA-S02). A proposal nobody replaced is bound by the bar alone |
-| Check each rebalance | `RebalanceStarted` | before the fill | guardian | watch the components: a coin its issuer mints without limit, a bridge in doubt, a corporate action; `cancelRebalance()` on the index, then a start with a keep mask |
-| Watch keep-mask rebalances | `RebalanceStarted` with a non-zero `keepMask` | before `eta` (2 hours) | owner signers | while a guardian replacement is pending, cancel the outgoing guardian's keep-mask proposals (RT-07) |
+| Keep an honest executor bidding | before the first rebalance | none: without one, a lone executor keeps up to the quote's tolerance of what it trades, out of the holders' value | the keeper's operator first, and anyone else who runs an executor | the keeper prices its own trades off chain from Pyth's prices on Hermes, which requires an API key (`PYTH_API_KEY`); no contract waits on it. With no bidder, a lone executor fills at the auction's last second and keeps up to the tolerance of what it trades, counted at the quote's prices, and the market's move since the start on top (CA-M5); under a quote that refuses nothing, the index's distance from its weights: 0.3 to 0.6% of an index in an ordinary week, about 5% in one fill after one coin of two doubles |
+| Start every rebalance, with a quote | `canStartRebalance()`: `earliestRebalance()` passed, which is the index's own interval after its creation for its first rebalance, and `MIN_REBALANCE_INTERVAL`, a week, after each fill | none, but an index nobody starts does not rebalance and drifts from its weights; no funds are at risk | owner or guardian, and nobody else | `startRebalance(keepMask, prices, tolerance)` through the Safe, one transaction per index: one price per component per raw unit, in one unit of account, an Ondo token at its share's price times its sValue and a Coinbase stock token at its share's price times its `multiplier()`, and a tolerance under 1e18 wide enough for the market's move over the proposal's six hours, or nothing fills and it expires. A fill must then bring in, at those prices, at least `1 − tolerance` of what it takes out, so an executor alone keeps at most the tolerance of what it trades, counted at the quote's prices, which are fixed at the start: after the market moves, a fill can cost the index the tolerance and that move on top (CA-M5). A quote only refuses: a wrong one stops its own proposal, as a cancel does. An index near its weights offers a fill nothing, and its auction expires unfilled |
+| Replace a proposal | a quote gone stale, or a keep needed after the start | before a lone fill at the auction's end: the 2 hours of notice and the 4 of auction | guardian or owner | one Safe transaction: `cancelRebalance(proposalId)`, naming the proposal the signers read (`RebalanceStarted`'s id, `proposalCount()`), then `startRebalance(keepMask, prices, tolerance)`. If the other role has replaced that proposal by the time the transaction lands, the cancel reverts `StaleProposal` and the batch with it, where a plain `cancelRebalance()` would cancel the newer, reviewed proposal and post an older quote over it (CA-S02) |
+| Check each rebalance | `RebalanceStarted` | before the fill | guardian | watch the components: a coin its issuer mints without limit, a bridge in doubt, a corporate action; `cancelRebalance(proposalId)` on the index, then a start with a keep mask and a quote |
+| Watch the other role's starts | `RebalanceStarted` with a non-zero `keepMask`, and `RebalanceQuoted` with prices far from the market | before `eta` (2 hours) | owner signers | while a guardian replacement is pending, cancel the outgoing guardian's proposals (RT-07) |
 | Fill auctions | the auction opens at `eta` | `eta + AUCTION_DURATION` | any executor contract | anyone may run the keeper in `keeper/`, which holds no role; executors competing to fill earlier are what make the price fair, and a lone one keeps the index's distance from its weights |
 | Fill requests | a `MintRequested` or `RedeemRequested` event | the request's `deadline` | anyone who holds or can issue the shares, or the stablecoin | the keeper in `keeper/` fills at the request's limit when that pays; the surplus over the limit is the filler's |
 | Restock the wrapped and real-world legs | the keeper's `restock <coins>` log | before the auction that needs them | the restock service for AVAX, the listed copy it serves on Ethereum, and, with a Uniswap API key, for the nine Ondo stocks the keeper values everywhere, through UniswapX; the keeper's operator for the rest | the service buys each on its home chain and bridges it into the executor through Wormhole's Token Bridge (`keeper/restock.mjs`); for a copy from a chain it does not serve and for Tether Gold, bridge through Wormhole's Portal or acquire the token, and send it to the executor; for an Ondo stock or ETF, mint it through Ondo's desk or buy it, and send it to the executor |
 | Keep the restock service running | its `gas below its minimum` or `still pending` log | before the next restock | the treasury's operator | send gas to the treasury's wallet on that chain, or cancel the transaction stuck past a fee spike (`keeper/README.md`, Restock) |
 | Renew a restock allowance | its `restock allowance ... is spent` log | before that coin's stock runs out | the executor's owner | `setRestockAllowance(<copy>, <amount>)`, or the other allowance the log names; what arrives through the bridge earns the keeper stock allowance only within it (RS-1) |
-| Rebalance around a frozen component | a paused or blacklisting component | each auction | guardian | the guardian's Safe calls `cancelRebalance(proposalId)`, then `startRebalance(keepMask)`, on the index; an executor fills it like any other auction, naming the kept component's units unchanged |
-| Restart after an unfilled auction | `eta + AUCTION_DURATION` passed with no `Rebalanced` | anyone after `REBALANCE_DELAY` more | guardian first, then anyone | `canStartRebalance()`, then `startRebalance(0)`; the owner and the guardian's Safe may start at once, and start with a quote |
+| Rebalance around a frozen component | a paused or blacklisting component | each auction | guardian | the guardian's Safe calls `cancelRebalance(proposalId)`, then `startRebalance(keepMask, prices, tolerance)`, on the index; an executor fills it like any other auction, naming the kept component's units unchanged |
+| Restart after an unfilled auction | `eta + AUCTION_DURATION` passed with no `Rebalanced` | none, but the index drifts until one of them restarts | owner or guardian | `canStartRebalance()`, then `startRebalance(keepMask, prices, tolerance)` with a new quote, in the same second if they wish; nothing holds them off after an expiry or a cancel |
 | Re-check venue depth per leg | monthly, and before a large mint or burn | none | app | V3 and V4 depth move independently; the route is the app's choice |
 | Watch guardian changes | `GuardianProposed` | `eta` (7 days) | owner signers, guardian, app | a security alert: once executed, the new guardian's veto replaces the old one. `guardianChangePending()` says whether it is still executable |
 | Approve a creating wallet | the listings executed, or a new wallet of the team's | none, but nobody creates an index before | owner signers | `setApprovedCreator(wallet, true)` through the Safe, at once; `isApprovedCreator(wallet)` confirms it, and `CreatorApprovalSet` records it. Withdrawing an approval reaches no index that exists |
@@ -214,10 +208,11 @@ No bot holds a role in Xindex, so these duties have owners and deadlines. Watch 
 
 ## Testnet (Sepolia)
 
-**What runs on Sepolia is the oracle-free build of `5b7635f`**, not this branch's build, which adds Pyth's check and
-is not deployed there. The table below is the record of what is deployed. That build judges a fill on units alone,
-and it has no `PythPrices`, no price feeds, no `createAndIssue`, no change of weights, no mint pause, no
-`cancelRebalance(proposalId)` and no partial `claim`; an index there is created with `createIndex` and issued
+**What runs on Sepolia is the oracle-free build of `5b7635f`**, not this branch's build, where every start is the
+owner's or guardian's and quoted, which is not deployed there. The table below is the record of what is deployed.
+That build judges a fill on units alone unless its start posted a quote, and anyone may start a rebalance there
+without one. It has no `createAndIssue`, no change of weights, no mint pause, no `cancelRebalance(proposalId)` and no
+partial `claim`; an index there is created with `createIndex` and issued
 afterwards. Its zap and basket builder take legs without a `localRoute`, so this branch's `abi/` does not encode their
 calls: an app reads that deployment through the ABIs of `5b7635f` (`git show 5b7635f:abi/IndexZap.json`). Its
 `MintRequests` returns the same `Request` as this build's, but has neither the bound `requestMint` and
@@ -264,7 +259,7 @@ Router's encoding, not on Sepolia.
 | MintRequests | `0x3A295af2E384FA7cdeF76651963357Bf050e994D` |
 | Owner (2-of-3 Safe) | `0x2Fb4b72C689E21D0d33Bd9D66DbEAdC60b6b0CA2` |
 | Guardian | `0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1` |
-| Pyth (the keeper's prices; read by the previous deployment's hub, and by none of `5b7635f`) | `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21` |
+| Pyth (the keeper's prices; read by the previous deployment's hub, and by no contract of `5b7635f` or of this build) | `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21` |
 | Wormhole Token Bridge | `0xDB5492265f6038831E89f495670FF909aDe94bd9` |
 | tUSDC (FaucetToken, 6 decimals) | `0xD1aF4223B129071f7a1a27ED367E4D72cd7cF8D3` |
 | tUSDT (FaucetToken, 6 decimals; no Uniswap pool yet, so only limit orders use it) | `0x33780f7352fA32D4736449516066DF56C7DcF1c1` |
@@ -284,17 +279,13 @@ The previous deployment, the Pyth-priced build of `07aeae1`:
 ### A new deployment
 
 A new factory is a whole new deployment: the factory takes the `WeightedMath` deployed just before it and deploys the
-hub's implementation and its price reader, and the zap, the basket builder and `MintRequests` are each built for one
-factory. Deploying this build therefore
-means every step below except, if the test market above is reused, the first. Off the pinned chains `PYTH` is
-optional: unset, the factory checks no fill and no creation against a price, as `5b7635f`'s; set to Sepolia's Pyth
-(`0xDd24F84d36BF92C65F92307595335bdFab5Bbd21`), it checks both, and since `script/PriceFeeds.sol` holds feeds for the
-three mainnets alone, `ConfigureWeighted` proposes none on Sepolia: each test token's feed is proposed by hand
-(`proposePriceFeed`), or no index can be created. The listings are token addresses, and the owner approves the
-creating wallets after them. Indexes of the deployed build stay where they are and are not moved. The keeper's
-executor is built for one factory and one `MintRequests` too, so it is deployed again, and the app and its backend
-are pointed at the new addresses. Until then the Sepolia deployment and this repository's `abi/` are two builds. A
-deployer that is an EIP-7702 delegated account has its gapped nonces refused by Sepolia's nodes: broadcast with
+hub's implementation, and the zap, the basket builder and `MintRequests` are each built for one factory. Deploying this
+build therefore means every step below except, if the test market above is reused, the first. The listings are token
+addresses, and the owner approves the creating wallets after them. Every rebalance there is started by the owner's Safe
+or the guardian with a quote, as on a mainnet. Indexes of the deployed build stay where they are and are not moved. The
+keeper's executor is built for one factory and one `MintRequests` too, so it is deployed again, and the app and its
+backend are pointed at the new addresses. Until then the Sepolia deployment and this repository's `abi/` are two builds.
+A deployer that is an EIP-7702 delegated account has its gapped nonces refused by Sepolia's nodes: broadcast with
 `--slow`, and `--resume` after a partial broadcast.
 
 ```bash
@@ -328,21 +319,21 @@ cast call <factory> "isApprovedCreator(address)(bool)" <wallet> --rpc-url $SEPOL
 Add `--verify` with `ETHERSCAN_API_KEY` set to verify the contracts, so testers can call `drip()` from Etherscan.
 `USD_POOL_WETH` and `TOKEN_POOL_WETH` (in wei) change the liquidity `seed` adds. Timing is mainnet's: listings take 2
 days, and a rebalance can start an index's interval, at least 7 days, after its creation, followed by 2 hours of notice
-and a 4-hour auction, as on mainnet; a fill names its units, and posts a Pyth update only on a factory deployed with
-`PYTH`. The test pools are shallow and nobody arbitrages them, so zap prices on this market say nothing about mainnet.
-`test/fork/WeightedExecutorV3.sol` fills auctions through SwapRouter02; it is a test fixture without slippage limits,
-so never fund it on mainnet.
+and a 4-hour auction, as on mainnet, opened only by the owner or the guardian with a quote; a fill names its units and
+is held to that quote. The test pools are shallow and nobody arbitrages them, so zap prices on this market say nothing
+about mainnet. `test/fork/WeightedExecutorV3.sol` fills auctions through SwapRouter02; it is a test fixture without
+slippage limits, so never fund it on mainnet.
 
 ### The keeper on Sepolia
 
-The keeper of this branch serves no index of Sepolia's current deployment: it reads each index's `PRICES()`, which
-the hubs of `5b7635f` do not have, and leaves out an index it cannot read (CA-R2-04). No keeper executor is deployed
-for that factory. Once this build is deployed there, the keeper (`keeper/`) runs on Sepolia with
-`CHAIN_ID=11155111`, which takes the market of the table above, with an executor deployed for the new factory and
-`MintRequests` as below. `FILL_AUCTIONS=0` serves requests only; no auction fill has been tried on Sepolia. A request
-fill values the basket at the keeper's own prices, off chain: Hermes' prices, each kept only where Sepolia's Pyth
-contract confirms the signed update that carries it, so the keeper needs `PYTH_API_KEY`. The stand-ins are priced at
-the real coins' feeds, and the backend's market maker keeps the test pools at those prices. A request fill valued
+The keeper of this branch serves no index of Sepolia's current deployment: it checks at startup that the hub's storage
+is laid out as this build's (`HUB_SLOTS`), and the hub of `5b7635f` keeps `restartAllowedAt` where this build keeps its
+quote. No keeper executor is deployed for that factory. Once this build is deployed there, the keeper (`keeper/`) runs
+on Sepolia with `CHAIN_ID=11155111`, which takes the market of the table above, with an executor deployed for the new
+factory and `MintRequests` as below. `FILL_AUCTIONS=0` serves requests only; no auction fill has been tried on Sepolia.
+A request fill values the basket at the keeper's own prices, off chain: Hermes' prices, each kept only where Sepolia's
+Pyth contract confirms the signed update that carries it, so the keeper needs `PYTH_API_KEY`. The stand-ins are priced
+at the real coins' feeds, and the backend's market maker keeps the test pools at those prices. A request fill valued
 through Sepolia's Pyth has not been tried yet.
 
 ```bash

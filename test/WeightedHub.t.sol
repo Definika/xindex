@@ -136,8 +136,7 @@ contract WeightedHubTest is WeightedTest {
         clone.redeem(1, alice);
         vm.expectRevert(IWeightedHub.NotInitialized.selector);
         clone.redeemSkipping(1, alice, 1);
-        vm.expectRevert(IWeightedHub.NotInitialized.selector);
-        clone.startRebalance(0);
+        _startRebalanceExpecting(abi.encodeWithSelector(IWeightedHub.NotInitialized.selector), owner, clone, 0);
         vm.expectRevert(IWeightedHub.NotInitialized.selector);
         clone.cancelRebalance();
         vm.expectRevert(IWeightedHub.NotInitialized.selector);
@@ -483,7 +482,6 @@ contract WeightedHubTest is WeightedTest {
         assertEq(index.currentBar(), 0);
         assertEq(index.proposalCount(), 0);
         assertEq(index.rebalanceNonce(), 0);
-        assertEq(index.restartAllowedAt(), 0);
         assertEq(index.SHARE_UNIT(), 1e18);
         uint256[] memory weights = index.componentWeights();
         assertEq(weights.length, 3);

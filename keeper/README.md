@@ -1,22 +1,24 @@
 # Xindex keeper
 
-Starts and fills `WeightedHub` auctions on Ethereum, BNB Chain and Base, and fills `MintRequests` requests, through
-its own executor, `src/KeeperExecutor.sol`. It holds **no role in the protocol**: starting a rebalance, filling an
-auction and filling a request are open to anyone, and anyone may run a keeper. Its key is the keeper's own hot key,
-not the owner's or the guardian's. A second process, the restock service (`restock.mjs`, see [Restock](#restock)),
+Fills `WeightedHub` auctions on Ethereum, BNB Chain and Base, and fills `MintRequests` requests, through its own
+executor, `src/KeeperExecutor.sol`. It holds **no role in the protocol**: filling an auction and filling a request are
+open to anyone, and anyone may run a keeper. It starts no rebalance: only the factory's owner or guardian does, each
+start posting their quote (`docs/design/rebalance.md`, section 10). Its key is the keeper's own hot key, not the
+owner's or the guardian's. A second process, the restock service (`restock.mjs`, see [Restock](#restock)),
 keeps the executor stocked with the coins Ethereum has only as Wormhole copies, buying them on their home chains, and
 with nine of Ondo's stocks. A third, the invariant checker (`invariants.mjs`, see
 [Invariant checker](#invariant-checker)), holds no key and watches that the contracts' properties hold on chain.
 
 ## What it does
 
-No issue, redeem or claim reads a price. A fill names the units the index settles at, and the index accepts them
-when every leg is inside its unit caps and a weighted gain in units clears the auction's bar, which starts at a half
-and halves every twelve minutes for four hours (`docs/design/rebalance.md`). On a factory with an
-oracle the index then checks the fill against Pyth's prices of the last fifteen seconds, a check that can only refuse
-(`docs/design/pyth-check.md`); the keeper's fill posts those prices itself, below. So the keeper prices its
-own trades, off chain: Pyth's prices from Hermes, each kept only where Pyth's contract confirms the signed update that
-carries it, through the keeper's own catalogue of each coin's Pyth id (`bot/price-ids.mjs`, and `PRICE_IDS`).
+No contract reads a price: not an issue, a redeem, a claim or a rebalance. Every start posts a quote, the owner's or
+guardian's prices for that proposal and a tolerance. A fill names the units the index settles at, and the index
+accepts them when every leg is inside its unit caps, a weighted gain in units clears the auction's bar, which starts
+at a half and halves every twelve minutes for four hours, and the fill brings in, at the quote, at least what it takes
+out less the tolerance (`docs/design/rebalance.md`). So the keeper prices its own trades, off chain: Pyth's prices
+from Hermes, each kept only where Pyth's contract confirms the signed update that carries it, through the keeper's own
+catalogue of each coin's Pyth id on each chain (`bot/price-ids.mjs`, and `PRICE_IDS`). Its fills post no update and
+carry no ether.
 
 Every block L, with T = L's timestamp + 12 (the one block a fill sent now can land in):
 
@@ -27,24 +29,9 @@ Every block L, with T = L's timestamp + 12 (the one block a fill sent now can la
      That is the fill that leaves the index the least value at the keeper's prices among those the index accepts, so
      it is the keeper's best at that second. What it names is checked in the hub's own arithmetic, ported word for
      word and replayed against the contracts' vectors, before anything is asked of the chain.
-   - When the owner or guardian posted a quote with the proposal (`rebalanceQuote()`), the units named must hold it
-     too: the bot gives the index as much more as the quote asks, and names nothing it would have to give away.
-   - On a factory with an oracle (`PRICES()` on the index is not zero) the fill must also hold Pyth's check: what
-     it brings in, at Pyth's prices, covers what it takes less a tolerance that rises from nothing to 2% over the
-     auction. A price reaches Pyth's contract only when someone posts it, so the fill carries Pyth's signed update
-     for the feeds the factory names (`priceFeedOf`) and the executor posts it first, in the same transaction, for
-     Pyth's fee, which the transaction carries exactly (`WrongPythFee`) and which is counted with the gas. Before
-     naming units the bot asks the hub's reader what each leg is worth once that update is posted, for a leg that
-     leaves and for one that arrives (one `eth_call` through Multicall3: the update, then the questions), and names
-     only units that hold the check at the tolerance of second T (`oracleOf`, replayed against the contracts' 85
-     oracle vectors). The hub's preview is asked the same way, after the update. A leg without a feed, or one the
-     reader cannot value even then, keeps its units. Anyone can post a newer Pyth update ahead of the fill, at prices
-     a hair off the ones simulated, so the bot names its units at the tolerance of twelve minutes earlier
-     (`ORACLE_LAG`), a tenth of a percent inside the check; a fill that reverts all the same counts as a strike
-     against its auction, as any reverted fill does, and is simulated again once its back-off ends. The index's
-     weights are read every round: its creator may change them behind a notice. The step that builds the update
-     and reads the values is `bot/pyth.mjs`, tested on its own (`test/unit/pyth.test.mjs`); the calls around it
-     run in the end-to-end test, against Pyth's real contract on a mainnet fork (45 of 45 when last run).
+   - The units named must hold the proposal's quote too (`rebalanceQuote()`): the bot gives the index as much more
+     as the quote asks, and names nothing it would have to give away. The index's weights are read every round: its
+     creator may change them behind a notice.
    - A leg it cannot value keeps its units: a kept leg, a coin outside the catalogue, a share-priced Ondo leg
      (RX-2), and a coin whose price is not the signed one, is older than a minute or carries a confidence interval
      wider than 2% (RX-1, RX-9). A leg within `TRADE_COST_BPS` of its weight is not traded for its own sake.
@@ -58,7 +45,9 @@ Every block L, with T = L's timestamp + 12 (the one block a fill sent now can la
    - A fill that does not pay yet waits: as the bar falls, clearing it costs less, and a fill pays once the bar is
      below the index's distance from its weights by more than the routes and gas cost. The first keeper it pays
      fills it, which is what makes the price fair; a lone keeper could wait for the last second and keep the
-     distance. An index on its weights never pays: clearing any bar from there is a gift.
+     distance, as far as the quote lets it: the tolerance of what it trades, counted at the quote's prices, which are
+     fixed at the start, so the tolerance plus the market's move since (CA-M5). An index on its weights never pays:
+     clearing any bar from there is a gift.
    - A fill that reverts on chain all the same, after its simulation passed, holds its auction off for 5 blocks, then
      10, and after the third this bot leaves that auction until the strikes lapse, 300 blocks after the last (RX-26);
      its routes are searched again. A fill mined after the block it was sent for reverts on its own deadline, which
@@ -68,14 +57,10 @@ Every block L, with T = L's timestamp + 12 (the one block a fill sent now can la
      `SUBSIDY_BUDGET_USD` a day (RX-16), counted at what the fill pays if its float ends at the floor it is sent
      with, not at its simulation, and only once it has gone out (RZ-9, RZ-16). An auction the bot is backed off
      from does not take one of the 8 check slots (RX-24).
-2. **Starts.** Every 25 blocks, for each index anyone may restart, it simulates the auction at its last second, where
-   the bar is lowest (by overriding the hub's pending slot), and starts it only when a fill then would pay after the
-   start's own gas, the index is worth `MIN_TVL_USD`, and the executor can deliver every coin that fill asks for. A
-   start is a plain call: it carries no update and no ether. It is sent only after a call at the next block with its
-   own gas limit passes and while the block it was priced on is still the head; a start that missed is checked again
-   at the next block. The 4 richest ready indexes are simulated per round, side by side, their routes kept until the
-   next (RX-34). The guardian's Safe sends its own starts, keep masks included, as plain calls too; the bot fills
-   them like any other auction and names a kept leg's units unchanged.
+2. **No starts.** Only the factory's owner or guardian starts a rebalance, `startRebalance(keepMask, prices,
+   tolerance)` from their Safes, and the bot sends none. It fills their auctions like any other and names a kept
+   leg's units unchanged. With `NEEDS_FILE` set it looks ahead every 25 blocks at the auctions not open yet, for the
+   restock's board ([Ahead of the auction](#inventory)).
 3. **Requests.** With `FILL_REQUESTS` on and nothing else to send, the open `MintRequests` requests on the indexes it
    serves are read every 25 blocks, with each index's gate and a Hermes value of one of its shares; a request whose read
    fails is kept as it was and read again. A scan reads at most 1,000 requests, the new ones from the last id read and
@@ -131,7 +116,7 @@ service keeps filled for the Wormhole copies it serves and the nine Ondo stocks 
 and the operator for the rest. A coin leaves stock only within the **stock allowance** `OWNER` sets for it
 (`setStockAllowance(token, amount)`), and what the restock service bridges in or deposits adds to, which every delivery
 from stock spends; with none, nothing is served from stock.
-With `NEEDS_FILE` set, the keeper writes there every coin a fill, a start or a request delivers from stock, with the
+With `NEEDS_FILE` set, the keeper writes there every coin a fill or a request delivers from stock, with the
 whole of it that fill needs, for the restock service to bring in and then keep: a coin stays on the board while its
 fill waits, covered or not, so stock that has just arrived is not sent home before the fill uses it (RZ-3). The board
 is dated by the keeper's last block that looked at everything it reports on, not by its last write: while the
@@ -148,18 +133,19 @@ cost the restock its swaps and bridge fees, there and back. A holder who makes a
 fill can still cause that, within the restock's daily and per-coin bounds.
 
 **Ahead of the auction.** The board carries an auction before it opens, so the stock its fill wants has arrived by
-then. Every 25 blocks, beside the start checks, the keeper looks at the richest four indexes whose
-auction is coming: a proposal waiting out its two-hour notice, and an index it may start within
-`PRESTOCK_LEAD_SECONDS`, a day by default, or one past its interval that a cancel or an expiry holds off strangers. Each
-is simulated as a start is, at its auction's last second, where the bar is lowest, and what stock would serve goes on
-the board under the key its fill will carry, if that fill could pay `MIN_PROFIT_USD` (RY-8). So one entry stands from
+then. Every 25 blocks the keeper looks at the richest four indexes whose auction is coming: a proposal waiting out
+its two-hour notice (stage `notice`), and an index the owner or guardian may start now (`ready`) or within
+`PRESTOCK_LEAD_SECONDS` (`soon`), a day by default. Each is simulated at its auction's last second, where the bar is
+lowest, by writing the proposal into the hub's storage for the call (`HUB_SLOTS` in `bot/config.mjs`), and what stock
+would serve goes on the board under the key its fill will carry, if that fill could pay `MIN_PROFIT_USD` (RY-8). A
+proposal in its notice is held to the quote its start posted; one not started yet to a quote that refuses next to
+nothing (`M.anyQuoteState`), since its own is the roles' to post. So one entry stands from
 a day before the start to the fill, refreshed every five minutes, the notice included: an entry left to lapse after
 `NEEDS_MAX_AGE_SECONDS` during the notice would let the restock send the stock home before the auction opened. An
 index on its weights names no units that clear
 the bar and puts nothing on the board, so stock is brought in for the drift there is, at the keeper's prices of the
-moment, and the restock's buffer (`RESTOCK_BUFFER_BPS`) covers what the market does by the fill. A proposal's quote is
-left out of the simulation, as the restock's question about any fill leaves it out. Nothing is sent: the start is
-still sent only once the index can be started and the fill pays.
+moment, and the restock's buffer (`RESTOCK_BUFFER_BPS`) covers what the market does by the fill. Nothing is sent: the
+owner or guardian starts the auction, and the keeper fills it once it is open and the fill pays.
 
 **Stock carries the coin's price.** Every coin the executor holds, kept from a fill, brought in ahead of an auction or
 left by the restock's keep, rises and falls with that coin until a fill delivers it or the restock sells it at home.
@@ -192,7 +178,7 @@ from 0.10 (SOXSon, a reverse split) to 10.04 (KLACon; NFLXon and PPLTon are 10),
 336 legs are left alone until Ondo registers them. A leg without a settled sValue is share-priced as before. Keep its
 stock allowance at
 **zero**: the bot refuses any fill that would deliver it from stock, and counts any it keeps as worth nothing (RX-2).
-Base has no Ondo oracle. The bot logs `restock <coins>` and does not start or fill an
+Base has no Ondo oracle. The bot logs `restock <coins>` and does not fill an
 auction its usable stock (the lower of the balance and the allowance) cannot cover. Usable stock comes first for a
 routed coin too; only the rest is bought. The executor's address must be able to hold and send every coin it stocks.
 
@@ -413,12 +399,12 @@ The RPC must honour `eth_call` block overrides (Tenderly, publicnode and geth do
 executor per chain, each under its own keeper key and with its own float. What differs, all from the chain's entry in
 `bot/config.mjs`:
 
-- **Prices.** A token's Pyth id is its feed as the factory records it (`priceFeedOf`), the very feed its hubs check a
-  fill against, not a catalogue of the bot's. A token's own price (`FeedKind.Token`) is valued, and an Ondo share's
-  (`FeedKind.SharesOracle`) where its id is one the bot knows as a share's, at the sValue it reads
-  itself: a multiplier token's feed (Coinbase's stock tokens on Base) prices a share the bot cannot turn into the
-  token's value, so such a leg keeps its units, as a share-priced Ondo leg without a settled sValue does (RX-2).
-  `PRICE_IDS` still sets or overrides a token's id.
+- **Prices.** A token's Pyth id comes from the chain's own catalogue in `bot/price-ids.mjs` (`BNB_PRICE_IDS`,
+  `BASE_PRICE_IDS`), read from Pyth's catalogue and pinned by `test/unit/price-ids.test.mjs`; no factory records a
+  feed any more. An Ondo leg whose id is its share's (`SHARE_PRICED_IDS`) is valued at the sValue the bot reads
+  itself. Coinbase's stock tokens on Base are not in the catalogue: each is worth its share's price times a
+  `multiplier()` the bot does not read, so such a leg keeps its units, as a share-priced Ondo leg without a settled
+  sValue does (RX-2). `PRICE_IDS` still sets or overrides a token's id.
 - **Venues.** Each leg is quoted on Uniswap V3 and on the chain's own DEX, and takes the better within
   `ROUTE_MAX_LOSS_BPS` (`docs/design/keeper-chain-venues.md`): PancakeSwap's V3 pools through
   its SmartRouter on BNB Chain, Aero's concentrated pools through its SwapRouter on Base, quoted by its Metaquoter pool
@@ -426,9 +412,9 @@ executor per chain, each under its own keeper key and with its own float. What d
   Aero), which the bot checks against its chain table at start, and a route through it is its path behind one byte,
   `LOCAL_ROUTE`.
 - **Timing.** Blocks come every 450 ms on BNB Chain and 200 ms on Base, as measured, so a fill cannot aim at
-  the next block alone. It is priced at the earliest second it can land, which is where the bar is highest and Pyth's
-  tolerance narrowest, and carries a deadline three seconds on; it is replaced only once those seconds' blocks have
-  passed. The windows the bot keeps in blocks (its start and request rounds, re-quotes, back-offs) are Ethereum's
+  the next block alone. It is priced at the earliest second it can land, which is where the bar is highest, and
+  carries a deadline three seconds on; it is replaced only once those seconds' blocks have passed. The windows the
+  bot keeps in blocks (its look-ahead and request rounds, re-quotes, back-offs) are Ethereum's
   twelve-second blocks scaled to the chain, so they last the same time.
 - **Money.** BNB Chain's USDC and USDT have eighteen decimals; the bot reads both stablecoins' decimals from the
   request escrow at startup and refuses a float whose decimals are not the table's. Gas is valued at the gas coin's
@@ -457,25 +443,25 @@ raising to what EIP-8037 allows (RX-36).
 | `KEEPER_KEY` | required | The executor's keeper key (32-byte hex). |
 | `FACTORY` | required | The `WeightedIndexFactory`. |
 | `EXECUTOR` | required | This bot's `KeeperExecutor`. |
-| `PYTH_API_KEY` | required | Hermes' API key, sent as `Authorization: Bearer`: the keeper's own price source, and the source of the Pyth updates its fills post. No mint, redeem or claim reads a price. |
+| `PYTH_API_KEY` | required | Hermes' API key, sent as `Authorization: Bearer`: the keeper's own price source. No contract reads a price, and no fill posts one. |
 | `HERMES_URL` | `https://pyth.dourolabs.app/hermes` | Pyth's Hermes, which needs `PYTH_API_KEY`. |
 | `PRICE_IDS` | none | `token=id` pairs, comma-separated: Pyth ids for coins the catalogue (`bot/price-ids.mjs`, the 414 listed coins) does not hold, a testnet's for instance, or another feed for one it does. A coin without an id is left alone. |
 | `TRADE_COST_BPS` | `30` | What trading a leg is taken to cost when the bot names a fill's units: a leg within this of its weight is not traded for its own sake. |
 | `INDEXES` | every index | Comma-separated indexes to serve. Only wallets the factory's owner approved create indexes, so the set is the team's; a list still caps the bot's work. |
-| `MIN_PROFIT_USD` | `5` | Least profit a fill or a start must promise; negative is a subsidy the operator accepts, for auctions only and within `SUBSIDY_BUDGET_USD`. |
+| `MIN_PROFIT_USD` | `5` | Least profit a fill must promise; negative is a subsidy the operator accepts, for auctions only and within `SUBSIDY_BUDGET_USD`. |
 | `SUBSIDY_BUDGET_USD` | `0` | Most the auction fills sent below zero profit may cost in all over a rolling day; requests are never subsidised (RX-16). The day restarts with the process. |
-| `MIN_TVL_USD` | `1000` | Smallest index the bot starts or simulates a fill for (anyone can open an empty one's). |
+| `MIN_TVL_USD` | `1000` | Smallest index the bot simulates a fill for, or looks ahead at for the restock's board. |
 | `SLIPPAGE_BPS` | `30` | Room the floor leaves for the pools to move, on the volume the routes trade. |
 | `SUPPLY_TOLERANCE_BPS` | `10` | How much an issue may grow the index's supply, and with it the settlement, before the fill reverts, in its first lines. It is also the griefing threshold: an issue of more than this share of the supply ahead of a fill makes it revert, though cheaply, and the bot leaves an auction after three such reverts. |
 | `ROUTE_MAX_LOSS_BPS` | `100` | Most a route may lose against the keeper's price of the coin. |
 | `MAX_FEE_GWEI` | `100` (`1` on BNB Chain and Base) | No transaction while the base fee and tip exceed this, and no replacement's fees above it. |
 | `PRIORITY_FEE_GWEI` | `2` (`0.1` on BNB Chain, `0.01` on Base) | Tip. |
 | `FILL_REQUESTS` | `1` | `1` fills `MintRequests` requests too, `0` serves auctions only. The escrow is the one the executor was built with. |
-| `FILL_AUCTIONS` | `1` | `1` starts and fills auctions, `0` serves requests only. |
+| `FILL_AUCTIONS` | `1` | `1` fills auctions, `0` serves requests only. |
 | `CHAIN_ID` | `1` | The chain whose market the bot trades: `1` Ethereum, `56` BNB Chain, `8453` Base, `11155111` Sepolia's test deployment (`bot/config.mjs`, `docs/deployment.md`). The bot refuses an RPC on any other chain. |
 | `SHARE_STOCK_USD` | `0` | The dollars of each index's own shares the request filler aims to hold as stock: a batch keeps its sellers' shares up to this instead of redeeming them, and delivers them to buyers within the owner's stock allowance for that index. Zero keeps and delivers none. |
 | `NEEDS_FILE` | none | Where to write what fills deliver from stock, for the restock service. |
-| `PRESTOCK_LEAD_SECONDS` | `86400` | How long before an index may be started the stock its auction would need goes on `NEEDS_FILE`, so the restock brings it in before the auction rather than during it. Zero reports an auction only once it can be started. A proposal waiting out its notice is reported either way. |
+| `PRESTOCK_LEAD_SECONDS` | `86400` | How long before the owner or guardian may start an index the stock its auction would need goes on `NEEDS_FILE`, so the restock brings it in before the auction rather than during it. Zero reports an auction only once they may start it. A proposal waiting out its notice is reported either way. |
 
 ## Invariant checker
 
@@ -487,13 +473,14 @@ runs one beside the keeper (the logic-hardening plan's step 6). Every `POLL_SECO
   (`components()` reports at the scale an accrual now would leave), so it reads them from storage
   (`HUB_STATE_SLOTS` in `bot/config.mjs`, pinned by `test_theCheckersHubSlotsAreTheHubs`), and evaluates nothing on an
   index whose storage does not reproduce `components()`, `componentTokens()`, `lastAccrual()` and
-  `pendingStreamingFee()`. Then the rebalance state machine's I1 to I4
-  (`docs/design/rebalance-state-machine.md`, section 5) and the keep mask, and against its last round: the
+  `pendingStreamingFee()`. Then the rebalance state machine's I1 and I4
+  (`docs/design/rebalance-state-machine.md`, section 5; its I2 and I3 went with the strangers' cooldown on
+  2026-12-09) and the keep mask, and against its last round: the
   components never change, the units move only at a fill, the scale only shrinks, the counters never go back.
 - **`MintRequests`**, when `REQUESTS` is set: its balance of each token covers the open requests' escrows.
 - **The `BasketBuilder`**, when `BUILDER` is set: its balance of each token covers its users' escrows, the pairs found
   from its credit events since `FROM_BLOCK`.
-- **The admin events monitors watch (RT-07):** every start, plain or with a keep mask, the quote posted with one, a
+- **The admin events monitors watch (RT-07):** every start, with its keep mask, the quote it posts, a
   cancel, and the factory's guardian, owner, listing, whitelist, creator-approval and fee-policy events, printed as
   notices (CA-L10).
 
@@ -555,12 +542,14 @@ of it, with WETH9's balance slot of the first index set to 5 wei, the next round
 - `forge test --root keeper` with `MAINNET_RPC_URL` also runs `test/KeeperExecutor.fork.t.sol`: `redeemBridged` and
   `bridgeOut` against Wormhole's real Token Bridge, with a test guardian installed in Wormhole's core on the fork.
 - `MAINNET_RPC_URL=<archive> npm run e2e` (in `keeper/`): an anvil fork with real pools and tokens, the real Pyth
-  contract confirming the keeper's prices against updates this test signs, and `keeper.mjs` as its own process. It
-  covers plain starts, a start held back by missing stock, an index never started, fills only once the bar has fallen
-  far enough to pay, stock kept and delivered, a two-hop buy, a fill mined a slot late reverting early and being sent
-  again, and a guardian's keep-mask start whose fill leaves the kept coin's units alone. On a cold RPC cache a start check can outlast
-  the keeper's 15-second RPC timeout and the test then fails on timing; `FORK_BLOCK` at a block already run keeps the
-  cache warm.
+  contract confirming the keeper's prices against updates this test signs, and `keeper.mjs` as its own process. The
+  keeper starts nothing; the guardian starts five indexes, each with a quote at the test's prices. It covers a need on
+  the restock's board before the start and through the notice, fills only once the bar has fallen far enough to pay,
+  stock kept and delivered, a two-hop buy, an auction no route or stock can fill, a fill mined a slot late reverting
+  early and being sent again, a guardian's keep-mask start whose fill leaves the kept coin's units alone, and a mint
+  and a redeem request filled in one batch. It was converted to the quoted rebalance on 2026-12-09 and has not run
+  since. On a cold RPC cache a check can outlast the keeper's 15-second RPC timeout and the test then fails on
+  timing; `FORK_BLOCK` at a block already run keeps the cache warm.
 - `MAINNET_RPC_URL=<archive> npm run e2e:restock` (in `keeper/`): anvil forks of Ethereum, Base, Optimism and
   Avalanche with the real Wormhole bridges and cores, CCTP V2 contracts, pools and tokens; a test guardian and a test
   attester installed on each fork; fake Wormholescan, Iris and Hermes; and `restock.mjs` as its own process, round by

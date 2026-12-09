@@ -13,9 +13,6 @@ import {IIndexHub} from "../../src/interfaces/IIndexHub.sol";
 import {IRebalanceExecutor} from "../../src/interfaces/IRebalanceExecutor.sol";
 import {Listings} from "../../script/Listings.sol";
 import {BaseAddresses as B} from "../../script/BaseAddresses.sol";
-import {PriceFeeds} from "../../script/PriceFeeds.sol";
-import {IPythPrices} from "../../src/interfaces/IPythPrices.sol";
-import {MockPyth} from "../mocks/MockPyth.sol";
 
 interface IWrappedEther {
     function deposit() external payable;
@@ -77,10 +74,9 @@ contract BaseStocksForkTest is Test {
     address constant CREATOR = address(uint160(uint256(keccak256("xindex.base-stocks.creator"))));
     address constant MINTER = address(uint160(uint256(keccak256("xindex.base-stocks.minter"))));
     address constant EXECUTOR_DEPLOYER = address(uint160(uint256(keccak256("xindex.base-stocks.executor-deployer"))));
-    address constant PYTH_DEPLOYER = address(uint160(uint256(keccak256("xindex.base-stocks.pyth-deployer"))));
     address constant MATH_DEPLOYER = address(uint160(uint256(keccak256("xindex.base-stocks.math-deployer"))));
-    /// @dev The prices the simulation's Pyth answers, in dollars per whole token or share at 1e8: ether, and each share
-    ///      a Coinbase stock token stands for.
+    /// @dev The prices the creator names its weights at, off chain, in dollars per whole token or share at 1e8:
+    ///      ether, and each share a Coinbase stock token stands for. No contract reads them.
     int64 constant ETH_PRICE = 2000e8;
     int64 constant SHARE_PRICE = 100e8;
 
@@ -853,37 +849,19 @@ contract BaseStocksForkTest is Test {
     function _queueCreation() internal returns (address factory, uint256 created) {
         address[] memory legs = _legs();
         factory = vm.computeCreateAddress(DEPLOYER, vm.getNonce(DEPLOYER));
-        address pyth = vm.computeCreateAddress(PYTH_DEPLOYER, vm.getNonce(PYTH_DEPLOYER));
         address math = vm.computeCreateAddress(MATH_DEPLOYER, vm.getNonce(MATH_DEPLOYER));
 
         times.push(block.timestamp + 12);
-        // A Pyth that answers every price as published at the block reading it: a filler's own update stands in for it,
-        // which this test cannot sign. The tokens, their multipliers and the reader are Base's and this build's.
-        _create("deploy a Pyth", PYTH_DEPLOYER, type(MockPyth).creationCode, WIDE_GAS);
-        for (uint256 i = 0; i < LEGS; ++i) {
-            bytes32 id = PriceFeeds.feedOf(B.CHAIN_ID, legs[i]).id;
-            int64 price = i == 0 ? ETH_PRICE : SHARE_PRICE;
-            _push("post a price", PYTH_DEPLOYER, pyth, abi.encodeCall(MockPyth.setLivePrice, (id, price, 0, -8)));
-        }
         // The settlement arithmetic is deployed on its own, before the factory, as `DeployWeighted` deploys it.
         _create("deploy the math", MATH_DEPLOYER, type(WeightedMath).creationCode, WIDE_GAS);
         _create(
             "deploy the factory",
             DEPLOYER,
-            abi.encodePacked(
-                type(WeightedIndexFactory).creationCode, abi.encode(OWNER, address(0), pyth, math, address(0))
-            ),
+            abi.encodePacked(type(WeightedIndexFactory).creationCode, abi.encode(OWNER, address(0), math)),
             DEPLOY_GAS
         );
         for (uint256 i = 0; i < LEGS; ++i) {
             _wide("propose a listing", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.proposeListing, (legs[i])));
-            IPythPrices.PriceFeed memory feed = PriceFeeds.feedOf(B.CHAIN_ID, legs[i]);
-            _wide(
-                "propose a feed",
-                OWNER,
-                factory,
-                abi.encodeCall(IWeightedIndexFactory.proposePriceFeed, (legs[i], feed))
-            );
         }
 
         times.push(times[0] + LISTING_DELAY + 1);
@@ -891,7 +869,6 @@ contract BaseStocksForkTest is Test {
         IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](LEGS);
         for (uint256 i = 0; i < LEGS; ++i) {
             _wide("execute a listing", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.executeListing, (legs[i])));
-            _wide("execute a feed", OWNER, factory, abi.encodeCall(IWeightedIndexFactory.executePriceFeed, (legs[i])));
             specs[i] = IWeightedIndexFactory.ComponentSpec({
                 token: legs[i], weight: weights[i], units: i == 0 ? U_WETH : U_STOCK
             });
@@ -910,8 +887,8 @@ contract BaseStocksForkTest is Test {
         );
     }
 
-    /// @dev Each leg's share of a share's value, in basis points, at the simulation's prices: `createIndex` refuses a
-    ///      leg more than 5% off its weight. WETH's is U_WETH at ETH_PRICE; a stock's is U_STOCK at SHARE_PRICE times
+    /// @dev Each leg's share of a share's value, in basis points, at the creator's prices, so the index starts on its
+    ///      weights. WETH's is U_WETH at ETH_PRICE; a stock's is U_STOCK at SHARE_PRICE times
     ///      its multiplier, read from the node, eight for SNDKc. Each rounds down, and WETH takes what is left over, so
     ///      every weight lies within a basis point of its leg's share.
     function _weightsAtThePrices(address[] memory legs) internal returns (uint256[] memory weights) {
@@ -973,8 +950,6 @@ contract BaseStocksForkTest is Test {
         uint256 supplyAfter;
         uint256 heldAfterRedeem;
         uint256 backAfterRedeem;
-        uint256 stockValue;
-        uint256 stockMultiplier;
     }
 
     Marks marks;
@@ -1000,7 +975,12 @@ contract BaseStocksForkTest is Test {
     ///      the holders.
     function _queueRebalance(address index) internal {
         times.push(times[1] + 8 days);
-        _wide("start a rebalance", OWNER, index, abi.encodeWithSignature("startRebalance(uint256)", 0));
+        // The owner's quote of one unit of account per raw unit of each leg, which refuses next to nothing.
+        uint256[] memory quote = new uint256[](LEGS);
+        for (uint256 i = 0; i < LEGS; ++i) {
+            quote[i] = 1;
+        }
+        _wide("start a rebalance", OWNER, index, abi.encodeCall(IWeightedHub.startRebalance, (0, quote, 1e18 - 1)));
         times.push(times[2] + 4 hours);
         address executor = vm.computeCreateAddress(EXECUTOR_DEPLOYER, vm.getNonce(EXECUTOR_DEPLOYER));
         _create("deploy the executor", EXECUTOR_DEPLOYER, type(NodeExecutor).creationCode, WIDE_GAS);
@@ -1017,14 +997,6 @@ contract BaseStocksForkTest is Test {
         marks.paidToExecutor = _push("read the executor", MINTER, B.WETH, abi.encodeCall(IERC20.balanceOf, (executor)));
     }
 
-    /// @dev Queues the reader's value of one raw unit of SNDKc, which stood for eight shares that day, and its
-    ///      multiplier, read the same block.
-    function _queueValue(address factory) internal {
-        address prices = vm.computeCreateAddress(factory, 1);
-        marks.stockValue = _push("value SNDKc", MINTER, prices, abi.encodeCall(IPythPrices.valueOf, (B.SNDKC, true)));
-        marks.stockMultiplier = _push("read its multiplier", MINTER, B.SNDKC, abi.encodeWithSignature("multiplier()"));
-    }
-
     /// @dev Queues the exit: the minter redeems every share.
     function _queueExit(address index) internal {
         marks.redeemPreview =
@@ -1036,22 +1008,18 @@ contract BaseStocksForkTest is Test {
     }
 
     /// @dev The whole life of an index of WETH and the list's first ten stocks, run by Base's node on the real tokens.
-    ///      - The factory, deployed from this build's creation code with a Pyth that answers fresh prices, lists each
-    ///        token through its timelock, and sets each token's feed: the proposal reads the token's decimals from the
-    ///        precompile.
+    ///      - The factory, deployed from this build's creation code, lists each token through its timelock: the proposal
+    ///        reads the token's decimals from the precompile.
     ///      - An issue in kind pulls each stock from the minter and probes that the index can send it on (RW-8): a
     ///        contract the issuer never met receives a stock, sends itself one raw unit, and holds exactly what the
     ///        preview named.
     ///      - A fill takes WETH out and each stock in: the units are the ones the executor named, and every balance
     ///        moves by exactly the previewed amount, which is the probe that a bought leg can leave (RX-12) passing
     ///        on every stock.
-    ///      - The fill is checked against Pyth's prices too, each stock token valued as a `Multiplier`: its share's price
-    ///        times the multiplier `PythPrices` reads from the precompile, which the test reads back.
     ///      - The holder redeems everything at the new units, and the index is left with nothing it owes.
     function testFork_anIndexOfTheStocksLivesOnBasesNode() public {
         // A first run, to learn the index's address: creation is the same in the full run.
-        address factory;
-        (factory, marks.created) = _queueCreation();
+        (, marks.created) = _queueCreation();
         string memory json = _simulate();
         _assertAllSucceeded(json);
         address index = abi.decode(_answer(json, marks.created), (address));
@@ -1059,7 +1027,6 @@ contract BaseStocksForkTest is Test {
         _queueIssue(index);
         _queueRebalance(index);
         _queueExit(index);
-        _queueValue(factory);
         json = _simulate();
         _assertAllSucceeded(json);
         assertEq(abi.decode(_answer(json, marks.created), (address)), index, "the same index in both runs");
@@ -1067,10 +1034,6 @@ contract BaseStocksForkTest is Test {
         _assertIssued(json);
         _assertFilled(json);
         _assertRedeemed(json);
-        // Pyth's check read each stock at its share's price times its multiplier: $100 a share, eight shares a token.
-        uint256 multiplier = _uint(json, marks.stockMultiplier);
-        assertGt(multiplier, 1e18);
-        assertEq(_uint(json, marks.stockValue), uint256(uint64(SHARE_PRICE)) * 1e28 * multiplier / 1e26);
     }
 
     function _assertIssued(string memory json) internal view {

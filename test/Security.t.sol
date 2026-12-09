@@ -103,7 +103,6 @@ interface IXindexCore is IWeightedIndexFactory, IWeightedHub {
     function MAX_COMPONENTS() external view override(IWeightedIndexFactory, IWeightedHub) returns (uint256);
     function TOTAL_WEIGHT() external view override(IWeightedIndexFactory, IWeightedHub) returns (uint256);
     function MIN_REBALANCE_INTERVAL() external view override(IWeightedIndexFactory, IWeightedHub) returns (uint256);
-    function PRICES() external view override(IWeightedIndexFactory, IWeightedHub) returns (address);
 }
 
 /// @notice One regression test per finding of the Xindex v1 security review and of the v2 rebalancing design review,
@@ -710,16 +709,15 @@ contract SecurityRegressionTest is XindexTest {
         vm.stopPrank();
     }
 
-    /// @dev Starts a rebalance as `caller` at the first moment it may, and warps `into` seconds into its auction.
+    /// @dev Starts a rebalance as `caller`, the owner or guardian, at the first moment it may, and warps `into`
+    ///      seconds into its auction.
     function _openAuction(WeightedHub idx, uint256 keepMask, address caller, uint256 into)
         internal
         returns (uint256 eta)
     {
-        uint256 earliest = idx.lastRebalance() + idx.MIN_REBALANCE_INTERVAL();
-        if (idx.restartAllowedAt() > earliest) earliest = idx.restartAllowedAt();
+        uint256 earliest = idx.earliestRebalance();
         if (block.timestamp < earliest) vm.warp(earliest);
-        vm.prank(caller);
-        idx.startRebalance(keepMask);
+        _startRebalanceAs(caller, idx, keepMask);
         (eta,) = idx.pendingRebalance();
         vm.warp(eta + into);
     }
@@ -761,7 +759,7 @@ contract SecurityRegressionTest is XindexTest {
 
     function test_R12_flashIssuingAroundAFillExtractsNothing() public {
         (WeightedHub idx,) = _basket();
-        _openAuction(idx, 0, attacker, idx.AUCTION_DURATION() * 3 / 4);
+        _openAuction(idx, 0, owner, idx.AUCTION_DURATION() * 3 / 4);
         uint256[] memory units = _cheapFirst(idx, 0);
 
         uint256 snapshot = vm.snapshotState();
@@ -777,7 +775,7 @@ contract SecurityRegressionTest is XindexTest {
         (WeightedHub idx, address[] memory t) = _basket();
         vm.prank(alice);
         idx.redeemSkipping(2e18, alice, (1 << 0) | (1 << 2)); // a growing and a shrinking component
-        _openAuction(idx, 0, attacker, idx.AUCTION_DURATION() / 2);
+        _openAuction(idx, 0, owner, idx.AUCTION_DURATION() / 2);
         new MockWeightedExecutor().execute(idx, _cheapFirst(idx, 0), "");
         (, uint256[] memory units) = idx.components();
         assertGt(units[0], UNITS, "the first component grew");
@@ -791,7 +789,7 @@ contract SecurityRegressionTest is XindexTest {
 
     function test_R20_zapRefusesAQuoteFromBeforeARebalance() public {
         (WeightedHub idx,) = _basket();
-        _openAuction(idx, 0, attacker, idx.AUCTION_DURATION() / 2);
+        _openAuction(idx, 0, owner, idx.AUCTION_DURATION() / 2);
         new MockWeightedExecutor().execute(idx, _cheapFirst(idx, 0), "");
 
         IIndexZap.BurnParams memory p =
@@ -904,22 +902,19 @@ contract SecurityRegressionTest is XindexTest {
 
     function test_XA59_everyProposalCarriesItsOwnId() public {
         (WeightedHub idx,) = _basket();
-        uint256 eta = _openAuction(idx, 0, attacker, 0);
+        uint256 eta = _openAuction(idx, 0, owner, 0);
         assertEq(idx.proposalCount(), 1);
 
         vm.prank(guardian);
         idx.cancelRebalance();
-        vm.warp(idx.restartAllowedAt());
         eta = block.timestamp + idx.REBALANCE_DELAY();
         vm.expectEmit(true, true, true, true, address(idx));
-        emit IWeightedHub.RebalanceStarted(2, 1, attacker, 0, eta);
-        vm.prank(attacker);
-        idx.startRebalance(0);
+        emit IWeightedHub.RebalanceStarted(2, 1, owner, 0, eta);
+        _startRebalanceAs(owner, idx, 0);
 
         // The third proposal follows the second's expiry, with no event of its own to mark it.
-        vm.warp(eta + idx.AUCTION_DURATION() + idx.REBALANCE_DELAY());
-        vm.prank(attacker);
-        idx.startRebalance(0);
+        vm.warp(eta + idx.AUCTION_DURATION() + 1);
+        _startRebalanceAs(guardian, idx, 0);
         assertEq(idx.proposalCount(), 3, "three attempts, all at rebalance nonce 1");
         assertEq(idx.rebalanceNonce(), 0);
 

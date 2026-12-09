@@ -15,13 +15,13 @@ one venue per leg, chosen by the caller (`docs/design/chain-venues.md`). The web
 
 An index's coins are fixed at creation, two to two hundred of them, each with a weight. The creator may change the
 weights, never the coins, behind 7 days of notice (`docs/design/changeable-weights.md`). The index rebalances toward
-its weights through a permissionless auction: the executor names the units it settles at, and the index accepts them
-when every leg stays inside its unit caps and a weighted gain in units clears a bar that falls with time
-(`docs/design/rebalance.md`). On a factory with an oracle, which every mainnet factory is, a fill must also bring in, at
-Pyth's prices, what it takes out less a tolerance that grows to 2% over the auction, a check that can only refuse
-(`docs/design/pyth-check.md`); an Ondo token is valued there at its share's Pyth price times the sValue Ondo's oracle
-holds for it, once that sValue is settled (`docs/design/ondo-svalue.md`). A creation must sit within 5% of its weights
-at Pyth's prices. No issue, redeem or claim reads a price.
+its weights through an auction only the factory's owner or guardian opens, each start posting their quote: prices of
+theirs, fixed for that proposal, and a tolerance. Anyone fills it: the executor names the units it settles at, and the
+index accepts them when every leg stays inside its unit caps, a weighted gain in units clears a bar that falls with
+time, and, at the quote's prices, the fill brings in at least what it takes out less the tolerance, a check that can
+only refuse (`docs/design/rebalance.md`, section 10). No contract reads a price: not a fill, a creation, an issue, a
+redeem or a claim. Pyth, which checked every fill from 2026-11-22, left the protocol on 2026-12-09
+(`audits/retired/quoted-rebalance.md`); the keeper still prices its own trades at Pyth's prices off chain.
 
 **Three deployments that share nothing**, on Ethereum, BNB Chain and Base: the same contracts, each under its own owner
 Safe and guardian's Safe, each holding its own chain's tokens in kind. An index lives on one chain, and on each chain
@@ -38,16 +38,16 @@ only wallets the owner approves create one.
 - **Base** (`script/BaseAddresses.sol`, 500 tokens): WETH, AERO and ZRO, which Base issues; thirteen copies Base's own
   bridge mints of coins on Ethereum's list, each proven on chain and labelled Bridged; Coinbase's six wrapped coins;
   and the 478 stock tokens Base's own asset list names, all Coinbase's, Custodial. Pyth prices the share of 265 of
-  them; the other 213 are listed without a feed, and no index holds one until the owner sets it (`NoPriceFeed`)
-  (`docs/design/base.md`, `docs/design/coinbase-on-base.md`, section 10). `V5_WHITELIST=base`,
+  them for the keeper; the roles' quote prices any of the 478 (`docs/design/base.md`,
+  `docs/design/coinbase-on-base.md`, section 10). `V5_WHITELIST=base`,
   `CHECK=base`, `test/fork/BaseAddresses.fork.t.sol` and `test/fork/BaseStocks.fork.t.sol`. Coinbase's stock tokens are
   precompiles of Base that the pinned Foundry cannot execute, so their suite runs an index of them on Base's own node
   (`eth_simulateV1`).
 
 Who an index relies on beyond its holders: the issuer of each component; Wormhole's guardians for the whole of each
-wrapped leg, and Base's bridge for each of its copies, which the app shows as an index's bridged share of value; Pyth's
-keys and Ondo's oracle, which can refuse a fill or loosen Pyth's check toward the bar's own bound, never past it; and
-the DEXes a leg names. Nothing crosses a chain inside a protocol contract: the app and the fillers bridge. The keeper's
+wrapped leg, and Base's bridge for each of its copies, which the app shows as an index's bridged share of value; the
+owner's and guardian's Safes, whose quotes can refuse a fill, or loosen toward the bar's own bound, never past it, and
+without whom no index rebalances; and the DEXes a leg names. Nothing crosses a chain inside a protocol contract: the app and the fillers bridge. The keeper's
 executor, a filler's, holds no role.
 
 Nothing is deployed on a mainnet. Sepolia runs the oracle-free build of `5b7635f` under a 2-of-3 test Safe
@@ -55,29 +55,30 @@ Nothing is deployed on a mainnet. Sepolia runs the oracle-free build of `5b7635f
 
 ## Where it stands
 
-Built and gated: the factory, the hub and its math, `PythPrices`, the zap, the basket builder and `MintRequests`; the
+Built and gated: the factory, the hub and its math, the zap, the basket builder and `MintRequests`; the
 deploy, configure and admission scripts with an address book per chain; and the keeper (`keeper/`): its bot and
-executor, the restock service and the invariant checker. On the current build: 662 tests without an RPC, coverage 100%
-on every file, the mutation gate's 379 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
-`test/vectors/proofs.py` passing; the keeper's 97 Solidity tests, 263 unit tests and 15 harness tests. The fork suites
-of all three chains pass near each head, save what needs an archive node (below) and `IndexZap.fork`'s
-`testFork_mintWithUSDC`, whose $100 sanity floor the basket misses at today's prices.
+executor, the restock service and the invariant checker. On the current build: 624 tests without an RPC, coverage 100%
+on every file, the mutation gate's 318 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
+`test/vectors/proofs.py` passing; the keeper's 94 Solidity tests, 254 unit tests and 15 harness tests. The fork suites
+have not run on the quoted rebalance: before it, those of all three chains passed near each head, save what needs an
+archive node (below) and `IndexZap.fork`'s `testFork_mintWithUSDC`, whose $100 sanity floor the basket misses at
+today's prices.
 
 Before any mainnet:
 - An external audit, from the brief `audits/audit-package.md`; then `DeployWeighted`'s release hashes fixed at the
-  audited commit (CF-5). Every review so far is internal; Pyth's check has had no reviewer from outside the team.
-- A Hermes plan: every fill under Pyth's check, and every creation, posts an update of Pyth's.
-- On each chain: the owner Safe and the guardian's Safe, the price feeds, and the approved creators.
-- A Sepolia deployment of this build, and the app moved to it: `createAndIssue` with Pyth's update, the weights
-  interface, `localRoute`, `SValueUnavailable`, both pauses.
+  audited commit (CF-5). Every review so far is internal; the quoted rebalance has had no reviewer from outside the
+  team.
+- A tool for the owner's and guardian's signers that builds each start's quote from market prices, an Ondo token's
+  at its share's price times its sValue and a Coinbase stock's times its multiplier, with the tolerance, as one Safe
+  transaction per index; and monitors on `RebalanceQuoted`.
+- A Hermes plan for the keeper, whose own prices are Pyth's: no contract needs one.
+- On each chain: the owner Safe and the guardian's Safe, and the approved creators.
+- A Sepolia deployment of this build, and the app moved to it: `createAndIssue`, the weights interface,
+  `localRoute`, both pauses, and starts that are the roles' alone.
 - Runs on an archive node: `WeightedHub.fork`'s two whole-list tests, `CheckToken.fork` and the keeper's end-to-end
   test, which outrun a public node's window.
-- On Ethereum, Ondo's oracle holds 10 of the 353 Ondo tokens: the other 336 can neither be created into an index nor
-  moved by a fill until Ondo registers them there.
 - The 26 attestations and RAY's update; the platform's fee policy (its fee, the referrer's share, its streaming rate,
   and with them self-referral, RY-3 and RW-4); counsel's legal reading.
-- The factory's init code is 447 bytes under EIP-3860: the next change that needs room there moves `PythPrices` out of
-  it, as `WeightedMath` is.
 
 The two Universal Router files `IndexZap` and `BasketBuilder` compile, `IUniversalRouter` and `UniversalRouterCommands`,
 are declarations of our own, so every file the four contracts compile is ours or MIT-licensed (`NOTICE`).
@@ -86,9 +87,9 @@ For more:
 - `audits/audit-package.md`: the external auditors' brief: the candidate commit, the scope, the roles, the
   properties, where to look first, and every earlier review's open ids.
 - `docs/design/rebalance.md`: the rebalance's spec: the rule, why it is safe, the auction, what a fill can take.
-- `docs/design/pyth-check.md`, `docs/design/ondo-svalue.md` and `docs/design/changeable-weights.md`: Pyth's check,
-  creation on the weights, Ondo's sValue, and the weights' notice.
-- `docs/design/rebalance-state-machine.md`: the rebalance's eight states, the transition matrix, the clock's
+- `docs/design/changeable-weights.md`: the weights' notice. `docs/design/pyth-check.md` and
+  `docs/design/ondo-svalue.md` record Pyth's check and Ondo's sValue on chain, retired on 2026-12-09.
+- `docs/design/rebalance-state-machine.md`: the rebalance's six states, the transition matrix, the clock's
   boundaries and the invariants, with the test and the mutants that pin each cell.
 - `docs/design/settlement-vectors.md` and `docs/design/settlement-proofs.md`: the exact model, its vectors and the
   proofs' method, which the current model keeps.
@@ -120,7 +121,7 @@ aderyn .                     # Aderyn on src/, configured by aderyn.toml: must r
 python3 -I test/mutants/run.py  # the mutation gate: every mutant of test/mutants/mutants.json must be killed (CI runs it);
                              # --only M3,V8 runs some, --check only that every edit still applies; a mutant with
                              # "runner": "node" names a keeper/test/unit suite instead of a forge one
-for c in IndexZap BasketBuilder MintRequests WeightedIndexFactory WeightedHub PythPrices; do forge inspect $c abi --json > abi/$c.json; done  # after an ABI change
+for c in IndexZap BasketBuilder MintRequests WeightedIndexFactory WeightedHub; do forge inspect $c abi --json > abi/$c.json; done  # after an ABI change
 forge test --root keeper     # the keeper's executor, its own Foundry project; CI also runs its fmt, build and lint
 node --test keeper/test/unit/*.test.mjs  # the keeper bot's arithmetic, unit naming, settings, Hermes client and tx tracker (no dependency)
 node --test keeper/test/harness/*.test.mjs  # the request filler against a fake chain; needs `npm ci` in keeper/ and the executor's build; not in CI
@@ -276,8 +277,8 @@ stablecoins from that chain's address book and refuses any other address
      (CA-M8, CA-R2-04, CA-R2-11, CA-R2-20, CA-L12).
    - The two attack replays: `HK-1`..`HK-20` (`audits/internal/attack-replay.md`) and
      `HK-21`..`HK-26` (`audits/internal/attack-replay-ii.md`, its tests in `test/UniversalRouterSwaps.venues.t.sol`,
-     `test/Attacks.t.sol`, `test/WeightedHub.oracle.t.sol` (HK-25) and, for HK-22, `testFork_HK22_...` in the BNB
-     Chain and Base suites, its mutants HK8 to HK12), a test named
+     `test/Attacks.t.sol` and, for HK-22, `testFork_HK22_...` in the BNB Chain and Base suites, its mutants HK8 to
+     HK10; HK-15 and HK-25 are retired with Pyth's check), a test named
      `test_HK01_...` in `test/Attacks.t.sol`, HK-1's in `keeper/test/KeeperExecutor.attacks.t.sol`, and node tests
      named `HK-01: ...` in `keeper/test/unit/executor-source.test.mjs`, with their mutants HK1 to HK7. Only HK-16
      was a finding; the rest are replays that found nothing, kept as regression tests. HK-7, HK-11, HK-17, HK-19
@@ -333,6 +334,9 @@ stablecoins from that chain's address book and refuses any other address
    - `audits/retired/zap-ether.md`: the withdrawal of the zap's ether entry points. It retires none in
      full, and RY-1 in part.
    - `audits/retired/pyth-check.md`: Pyth's check on a fill. It retires V5-I4, which forbade naming Pyth.
+   - `audits/retired/quoted-rebalance.md`: the removal of Pyth's check and of every start but the roles' quoted one.
+     It retires HK-15 and HK-25 in full, and names the test of every re-targeted id (R15, R16, VR-04, XA-02, XA-16,
+     XS-3, RW-3, RZ-32, A7-13, XS-8).
    - `audits/retired/non-evm-restock.md`: the deletion of the restock's Solana, Sui, Aptos and Algorand
      signers and of the Wormhole copies off the list. It retires PD-1 to PD-8, PD-11, PD-13, CA-M14, CA-R2-12,
      CA-R2-13, CA-L7 and CA-L8.
@@ -340,7 +344,8 @@ stablecoins from that chain's address book and refuses any other address
    The ids tested at `v3.0.0`, less those tested at Stage A, are exactly the ids the Stage A record retires in full;
    the ids tested at `8e6148b`, less those tested at `4f40b67`, the v4 record's first section; those at `22d532a`,
    less those tested after it, its second; those at `04e936b`, less those tested after it, the Stage B record's; and
-   those at `922da1d`, less those tested after the oracle-free rebalance, the oracle record's ten. A
+   those at `922da1d`, less those tested after the oracle-free rebalance, the oracle record's ten; and those at
+   `6e2a487`, less those tested after the quoted rebalance, its record's two. A
    change that removes an id's last test adds its row to a retirement record in the same commit. Do not restore a
    retired id's test against the new design; if the property matters here, it gets a new id from the review of this
    surface.
@@ -375,45 +380,30 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
 
 ## Design rules that must not be broken
 
-- **A price can only refuse.** One contract reads a price, `PythPrices`, and only two things ask it: a rebalance fill
-  and a creation (`docs/design/pyth-check.md`). No issue,
-  redeem or claim reads one (`test_exitsAndMintsReadNoPrice`, `test_A713_noContractReadsAPrice`,
-  `test_onlyThePriceReaderReadsPyth`), so no feed can block an exit or misprice a mint. A fill must pass the units'
-  check first and the price's check after it: at Pyth's prices it brings in at least what it takes out, less a
-  tolerance from nothing at the auction's start to `MAX_ORACLE_TOLERANCE`, 2%, at its end (`WeightedMath.oracleCheck`,
-  `BelowOracleValue`), each price no older than `MAX_PRICE_AGE`, fifteen seconds, and leaning against the executor by
-  its confidence; a creation's check reads prices of the last minute (`MAX_CREATION_PRICE_AGE`). The executor picks
-  which price a fill reads: it posts Pyth's update itself, so of the prices Pyth signed in the last fifteen seconds
-  and newer than the one stored, it reads the one that suits it, and the tolerance is counted at that price. Say so
-  wherever the tolerance is described (HK-25). So a price that is wrong, stale, missing or hostile, Pyth's keys included, can stop a fill as a cancel can and never pass
-  one the units refuse (`test_aWrongPriceCannotPassAFillTheUnitsRefuse`). Keep it that way: never let a price accept
-  what the bar refuses, replace the bar, or reach an issue, a redeem or a claim. A token's feed is the owner's to set
-  behind `LISTING_DELAY` (`proposePriceFeed`); a token with none stops a fill that moves it (`NoPriceFeed`). The id
-  is not asked of Pyth's contract, which knows a feed on a chain only once someone has posted an update of it there,
-  as BNB Chain's Pyth has not for most of the feeds its list needs, ZEC's and most Ondo stocks'.
-  `script/PriceFeeds.sol`'s table and its tests are the check, and a wrong id can only refuse. Ondo's
-  tokens are priced at their share's Pyth price times the sValue Ondo's oracle holds for them, save the nine Pyth prices
-  as tokens (`FeedKind.SharesOracle`, `docs/design/ondo-svalue.md`): only a settled sValue counts, so from the moment
-  Ondo schedules a corporate action until twenty minutes after its sValue lands, a fill that moves such a leg, and a
-  creation that holds it, waits (`SValueUnavailable`). Keep the settle rule: Ondo writes a split's sValue by hand, at a
-  moment Pyth's share price need not match. Pyth is a pull oracle: every fill needs an update from the last fifteen seconds, which the keeper
-  buys from Hermes. Valuing an index for display is still the app's job, off chain. The zap swaps, but reads no price: it
+- **Nothing reads a price.** No contract reads a feed, a pool's price or an oracle, by any name: not a rebalance, not
+  a creation, an issue, a redeem or a claim (`test_noContractNamesPyth`, `test_A713_noContractReadsAPrice`). A
+  rebalance is safe on units alone, so no feed can block an exit, misprice a mint or set the terms of a rebalance.
+  Pyth checked every fill from 2026-11-22 to 2026-12-09, and left for the roles' quote below
+  (`audits/retired/quoted-rebalance.md`): do not bring a feed back into a contract without the owner's call. Valuing
+  an index is the app's job, and the keeper's for its own trades, off chain. The zap swaps, but reads no price: it
   enforces the limits its caller sets.
-- **A quote can only refuse.** The one place a price enters a contract is the quote the owner or guardian may post
-  with a start (`startRebalance(keepMask, prices, tolerance)`, after Reserve's price ranges): prices of the caller's own, fixed at the start, never read from anywhere. A fill of that proposal must
-  clear the bar as any fill and must also bring in, at those prices, at least `1 − tolerance` of what it takes out
-  (`WeightedMath.quoteCheck`, `BelowQuote`). Both checks must pass, so a quote that is wrong, stale or hostile can
-  stop its own proposal from filling, which a cancel already can; it can make no fill worse than a start
-  without one allows. Keep it that way: never let a quote accept a fill the bar refuses, replace the bar, outlive
-  its proposal (mutant Q2), or reach an issue, a redeem or a claim. What it buys: a lone executor keeps at most the
+- **Only the roles start a rebalance, and every start is quoted.** `startRebalance(keepMask, prices, tolerance)` is
+  the one start, the owner's or the guardian's alone (`Unauthorized`, checked before the clock; Q3), after Reserve's
+  price ranges: prices of the caller's own, one per component, each above zero and within `uint128` for a moving leg,
+  fixed at the start, never read from anywhere, and a tolerance under 100% (`InvalidQuote`; Q4, Q5). A fill of that
+  proposal must clear the bar as any fill and must also bring in, at those prices, at least `1 − tolerance` of what
+  it takes out (`WeightedMath.quoteCheck`, `BelowQuote`; Q1). Both checks must pass, so a quote that is wrong, stale
+  or hostile can stop its own proposal from filling, which a cancel already can, and can make no fill worse than the
+  bar allows. Keep it that way: never let a quote accept a fill the bar refuses, replace the bar, outlive its
+  proposal (a later start replaces it, Q2), or reach an issue, a redeem or a claim; and never bring back a start
+  without a quote, or one a stranger or an index's creator may send. What it buys: a lone executor keeps at most the
   tolerance of what it trades, not the index's distance from its weights. That is counted at the quote's prices,
   which are fixed at the start: after the market moves, an accepted fill can cost the index the tolerance and that
-  move on top, never more than the bar allows. Say so wherever the tolerance is described (CA-M5). Its limits: a stranger's start carries
-  none, so the guardian replaces such a proposal within its six hours; the tolerance has to cover six hours of
-  market, or the proposal expires unfilled (the spec's section 10); and one thing it can do that a cancel cannot: a
-  quote that refuses every trade worth making still passes a fill that shrinks no leg, so the role that posted it
-  can settle a sliver and restart the index's whole interval, up to 91 days, for strangers; the owner or the
-  guardian may start again a week later (RW-3).
+  move on top, never more than the bar allows. Say so wherever the tolerance is described (CA-M5). Its limits: the
+  tolerance has to cover six hours of market, the notice and the auction, or the proposal expires unfilled (the
+  spec's section 10); an index rebalances only when its roles sign a quote for it; and a quote that refuses every
+  trade worth making still passes a fill that shrinks no leg, so the role that posted it can settle a sliver, which
+  restarts `MIN_REBALANCE_INTERVAL`, a week (RW-3).
 - **The executor names the units, and the index checks a gain.** `executeRebalance(newUnits, data)` settles at the
   units its caller names. `WeightedMath` accepts them when every leg is inside its unit caps and
   `⌊Σ w_i · L(x_i) / 10,000⌋ ≥ bar`, with `x_i` the leg's relative change in units, rounded down, and
@@ -428,23 +418,20 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   minutes) along a straight line, rounds up, and never reaches zero. Do not turn it into a premium on the traded
   amount: with the executor choosing the trade, a premium is won by the smallest trade, and the index would never
   rebalance. A fill that changes nothing has no gain, so none can restart the rebalance interval for free (V5-L2).
-- **A fair price needs a bidder; the price check caps what a lone one keeps.** Executors compete by filling earlier,
-  at a higher bar and a smaller tolerance. With an honest one bidding, ours first, holders lose only its costs. On
-  units alone a lone executor at the last second would take the index's distance from its weights: 0.48% of an index
-  after one coin of four rose a quarter, 5.0% after one coin of two doubled, 8.7% after it tripled (the spec's
-  Theorem 2, on the exact model). Under Pyth's check it keeps at most the tolerance of what it trades, measured at
-  Pyth's prices: up to 2% at the last second, an Ondo leg counted at its share's price times its settled sValue.
-  Say so wherever
-  the design is described: do not call a lone executor harmless, and do not claim the price is fair without a bidder.
-- **An index is created on its weights, and only approved wallets create.** A creator names each component's units
-  and weight; on units alone one that named units far from the weights could let others mint and fill its own
-  auction at the last second: 15.5% of a 50/50 index created 90/10 by value in one fill. So
-  `createIndex`, on a factory with an oracle, values every leg's units at Pyth's prices and refuses a leg whose share
-  of value lies more than `MAX_WEIGHT_DEVIATION`, 5%, from its weight, relative to it (`OffWeights`;
-  `test_anIndexIsCreatedOnItsWeights`): an index starts about a thousandth of its value or less from its weights, and
-  the fill check bounds what any later distance yields. The creator posts Pyth's update first. The gate stays:
-  `createIndex` is open only to wallets the owner approved; do not reopen creation without
-  the owner's call. A factory without an oracle (Sepolia, tests) checks no weights at creation.
+- **A fair price needs a bidder; the quote caps what a lone one keeps.** Executors compete by filling earlier, at a
+  higher bar. With an honest one bidding, ours first, holders lose only its costs. On units alone a lone executor at
+  the last second would take the index's distance from its weights: 0.48% of an index after one coin of four rose a
+  quarter, 5.0% after one coin of two doubled, 8.7% after it tripled (the spec's Theorem 2, on the exact model).
+  Under the roles' quote it keeps at most the tolerance of what it trades, measured at the quote's prices, and the
+  market's move since the start on top (CA-M5). Say so wherever the design is described: do not call a lone
+  executor harmless, and do not claim the price is fair without a bidder.
+- **Only approved wallets create, and no creator starts its own auction.** A creator names each component's units
+  and weight, and no contract can compare them without a price. On units alone one that named units far from the
+  weights could let others mint and fill its own auction at the last second: 15.5% of a 50/50 index created 90/10
+  by value in one fill. A creator starts nothing now, and every fill is held to the roles' quote, so such a distance
+  yields at most the quote's tolerance of what a fill trades, as any distance does. The gate stays: `createIndex` is
+  open only to wallets the owner approved (`setApprovedCreator`); do not reopen creation without the owner's call.
+  The team creates on the weights, at the app's prices, and the app shows every index's coins against its weights.
 - **A creation may carry the index's first issue, and it is an issue like any other.** `createAndIssue` has the new
   index issue its first shares inside its initializer (`FirstIssue`): the same `_issue`, under the same guard, with
   every check an issue runs (the gate, the fee, each component's arrival, RX-8's backing, RW-8's probe), and a check
@@ -465,12 +452,12 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   `docs/design/changeable-weights.md`), each at least one basis point and summing to `TOTAL_WEIGHT`;
   anyone applies them from `WEIGHTS_DELAY`, 7 days, after the proposal to `PROPOSAL_WINDOW` after that
   (`executeWeights`), and the creator, the owner or the guardian cancels one (`cancelWeights`). A proposal replaces
-  the one pending. Only a factory with an oracle takes one (`NoOracle`): a change opens a distance between the units
-  and the weights, which on units alone the creator could take through its own auction, and Pyth's check bounds to
-  its tolerance per fill. No change applies during a live rebalance (`RebalancePending`), and only the factory writes
+  the one pending. A change opens a distance between the units and the weights, which the creator cannot take
+  through an auction of its own, since it starts none, and which the roles' quote holds to its tolerance per fill.
+  No change applies during a live rebalance (`RebalancePending`), and only the factory writes
   the hub's weights (`setWeights`, `NotFactory`). Nothing moves at the change: the next rebalance moves the units,
   under the bar and the caps, a leg at most a fifth down and double up per fill. Do not allow a weight of zero (such
-  a leg earns nothing in the units' check, so only a price would guard it, against "A price can only refuse"), nor a
+  a leg earns nothing in the units' check, so only a price would guard it, against "Nothing reads a price"), nor a
   coin the index does not hold (the owner's refusal: its entry could be judged only at a price). The gate and the listing flag are not terms of the index and not in the salt.
   A component starts with at least `MIN_RAW_UNITS` and at most `maxUnitsOf(token)`: `MAX_WHOLE_TOKENS` (1e9) whole
   tokens per share, never above `MAX_UNITS`, so a wei-share backs a negligible amount and no fee's rounding to whole
@@ -501,7 +488,8 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
 - **An issuer's corporate action is not accounted for.** Units are fixed per share and amounts come only from supply
   and units, so tokens an issuer mints to holders, as a split paid in tokens would be, stay in the index owned by no
   share, and a burn leaves that leg below its backing; a token that stops being one share misprices a leg priced at the
-  share's feed (CF-3, a known limitation), which is why an Ondo leg is valued at its sValue in Pyth's check. Do not add a path that pays out balances to cover it. What the hub does
+  share's feed (CF-3, a known limitation), which is why whoever quotes or values an Ondo leg multiplies its share's
+  price by its sValue, and a Coinbase stock's by its multiplier. Do not add a path that pays out balances to cover it. What the hub does
   check: issue refuses while a leg's balance is below the backing of the shares already issued plus its open claims, as
   after an issuer burned the index's balance, so no new deposit refills the hole for earlier holders (RX-8); and a fill
   that grows a leg must leave the index able to send that leg, measured by sending itself one raw unit, so a token that
@@ -516,22 +504,17 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   holders' exits. `AUCTION_DURATION` is 4 hours, the bar's twenty halvings; the math's must equal the hub's
   (`test_theMathConstantsAreTheHubs`). The
   rebalance interval is the index's own, chosen at creation within [`MIN_REBALANCE_INTERVAL`, `MAX_REBALANCE_INTERVAL`]
-  = [7, 91] days (the website's weekly to quarterly cadences; V5R-I2 set the floor). A fill with a keep mask restarts
-  only `MIN_REBALANCE_INTERVAL`, for any start (`earliestRebalance()`, XS-3): a guardian's sliver behind a mask cannot
-  hold the index off for a quarter, and a keep can be renewed a week on. The owner or guardian may
-  also start `MIN_REBALANCE_INTERVAL` after any fill, with or without a mask, while a stranger waits out the
-  index's interval (`test_theOwnerOrGuardianRestartsAWeekAfterAnyFill`, RW-3, mutants RS1 to RS3): a fill restarts
-  the whole interval however little it traded, so a sliver at an auction's last second, or one under a quote that
-  refuses every real trade, held an index off its weights for up to 91 days with nobody able to reopen it. Do not
-  give that start to strangers or to the creator: for them the interval is the index's cadence.
-  The cost, accepted: the owner or
-  guardian can start a rebalance weekly on a quarterly index once it has had a fill, with a mask or without, each
-  fill within the unit caps and above the bar; a hostile one can so settle a sliver every week and keep strangers'
-  clock from running out, which is its stall by another road, ended as the cancel's is, by the owner replacing it.
-  Before an index's first fill nobody starts early (mutant RS4). A cancel, or an auction that
-  expired unfilled, holds strangers off for `REBALANCE_DELAY`, so the owner and guardian get the first restart;
-  `canStartRebalance` answers whether strangers may, and false for a clone that was never initialized (DA-22; CR-I02
-  for the second after an expiry).
+  = [7, 91] days (the website's weekly to quarterly cadences; V5R-I2 set the floor). It holds the index's first
+  rebalance alone. Every fill, with a keep mask or without, under any quote, restarts only `MIN_REBALANCE_INTERVAL`
+  (`earliestRebalance()`, XS-3, RW-3, `test_aFillStartsOnlyTheMinimumInterval`, mutants QR1 and QR2): a sliver filled
+  at an auction's last second, behind a mask or under a quote that refuses every real trade, holds the index off its
+  weights for a week at most, never a quarter, and a keep can be renewed a week on. The cost, accepted: the owner or
+  guardian can start a rebalance weekly on a quarterly index once it has had a fill, each fill within the unit caps,
+  above the bar and held to their quote; a hostile guardian can so settle a sliver every week, its stall by another
+  road, ended as the cancel's is, by the owner replacing it. Nothing holds the roles off after a cancel or an
+  expiry: either restarts in the same second, with a new quote, and nobody else ever starts (R15, VR-04, XA-02,
+  XA-16). `canStartRebalance` answers whether the roles may start now, and false for a clone that was never
+  initialized (DA-22).
 - **Value-bearing amounts are in-kind.** The hub only ever moves amounts derived from supply and units: issue, redeem,
   claims and rebalance settlements. Never compute an amount from balances (balances only verify), and never add a
   share price to the hub. `_backing(shares, units, scale, rounding)` is the one place that turns shares and units
@@ -614,15 +597,16 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
     reaches no index that exists. The creator role of an index still moves to any account, approved or not
     (`test_theCreatorRoleMovesToAnAccountThatWasNeverApproved`). Do not let the approval gate an issue, a redeem, a
     rebalance or the handoff.
-  - The guardian can: cancel pending listings; delist; cancel a rebalance; start one with a keep mask; start one before
-    strangers may; cancel a pending change of an index's weights, as the owner can; and cancel a guardian change that
-    would remove the role. It cannot block its own replacement.
+  - The owner and the guardian start every rebalance, each start with their quote, a keep mask or none (above). The
+    guardian can also: cancel pending listings; delist; cancel a rebalance; cancel a pending change of an index's
+    weights, as the owner can; and cancel a guardian change that would remove the role. It cannot block its own
+    replacement.
   - A Safe cancels a rebalance by its id. `cancelRebalance(proposalId)` reverts `StaleProposal` unless the index's
     latest proposal is still that one; `cancelRebalance()` cancels whichever is pending when it lands. A Safe's
     transaction lands hours after it is signed, when the other role may have replaced the proposal its signers read
     with a start of its own, which a plain cancel then removed (CA-S02). The runbook's batches use the bound one.
-  - The guardian is the guardian's Safe itself: a start is a plain call, which a Safe lands as any transaction. The
-    guardian relay of the Pyth-priced build (RZ-26) is deleted.
+  - The guardian is the guardian's Safe itself: a start carries its prices and no signed update, so a Safe lands it
+    as any transaction. The guardian relay of the Pyth-priced build (RZ-26) is deleted.
   - There is no pause of an exit, no upgrade, no sweep, no renounce, no instant guardian change, and no keeper or bot
     role. Keep it that way.
   - **Minting can be paused, and nothing else.** The owner or guardian stops the
@@ -640,22 +624,20 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   - `cancelRebalance` has no window and no rate limit. A hostile or compromised guardian can cancel each auction at its
     last second and hold rebalancing off while the index drifts from its weights. That stall is bounded by the owner
     replacing the guardian, which takes `GUARDIAN_DELAY` and which the guardian cannot cancel. It moves no funds, and
-    holders redeem throughout. A cancel budget was considered and rejected (DA-12). A keep-mask start that leaves only
-    a sliver moving can also restart `MIN_REBALANCE_INTERVAL` for everyone (XS-3 made that the bound: before, the
-    sliver restarted the index's interval, up to 91 days), so the stall can outlast the guardian's replacement by up
-    to `MIN_REBALANCE_INTERVAL`. A start with a quote and no mask stalls the same week and no longer: its sliver
-    fill restarts the index's whole interval for strangers, and the owner and the new guardian start again
-    `MIN_REBALANCE_INTERVAL` after it (RW-3).
-    While a replacement is pending, the owner cancels the outgoing guardian's keep-mask
-    starts, and monitors watch `RebalanceStarted` with a non-zero `keepMask` (RT-07). The owner has only
+    holders redeem throughout. A cancel budget was considered and rejected (DA-12). A start that leaves only a sliver
+    moving, behind a keep mask or under a quote that refuses every real trade, also restarts
+    `MIN_REBALANCE_INTERVAL` once a sliver fills (XS-3, RW-3: before, a sliver restarted the index's interval, up to
+    91 days), so the stall can outlast the guardian's replacement by up to `MIN_REBALANCE_INTERVAL`. While a
+    replacement is pending, the owner cancels the outgoing guardian's starts, and monitors watch `RebalanceStarted`
+    with a non-zero `keepMask` and `RebalanceQuoted` with prices far from the market (RT-07). The owner has only
     `REBALANCE_DELAY`, 2 hours, to cancel one before the guardian's own executor can fill it at `eta`, so that cancel
     needs signers on call.
   - An expired proposal leaves `pendingGuardian`, `pendingGuardianEta` and `listingEta` set. The views that say
     whether a proposal is still executable are `guardianChangePending()` and `listingPending(token)` (DA-16).
   - **Listings.** A listing records a token's decimals, read from the token when it is proposed; they bound the
-    units an index may start with (`maxUnitsOf`) and scale the token's Pyth price in every check. A relisting reads
-    them anew: the bound reaches only indexes created after it, but Pyth's check reads the factory's record at each
-    fill, so a relisting's decimals reach every index's check from then on. A live listing excludes a second for the same token (`ListingPending`).
+    units an index may start with (`maxUnitsOf`). A relisting reads them anew, and the bound reaches only indexes
+    created after it. A listing carries no price id. A live listing excludes a second for the same token
+    (`ListingPending`).
 - **Only initialized clones issue, redeem or rebalance.** Keep the `onlyInitialized` guard on every function that mints,
   burns or touches a rebalance.
 - **Executors are untrusted.** Tokens and the callback go only to `msg.sender`, every mutating entry point shares the
@@ -667,16 +649,14 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   are authoritative (DA-13). At `MAX_COMPONENTS` (200), every path of the hub and the factory fits a transaction under
   EIP-7825's 2^24 gas cap on mock tokens (`test_theMostComponentsFitOneTransaction`): `createIndex` about 10.2M,
   `redeemSkipping` with every component skipped 10.2M, `issue` 8.9M, a fill under a quote 8.8M with an executor that
-  holds the tokens, `redeem` 7.5M, and a start with a quote 2.7M. Under Pyth's check
-  (`test_theMostComponentsFillUnderPythsCheckInOneTransaction`, on a mock Pyth) `createIndex` costs 13.9M, about 60k
-  under five sixths of the cap, and the fill 12.7M; a fill that wide posts Pyth's update in a transaction of its own. Real tokens transfer dearer (an index of 171 of
+  holds the tokens, `redeem` 7.5M, and a start with a quote 2.7M. Real tokens transfer dearer (an index of 171 of
   Ethereum's listed coins issues in kind for 10.5M and redeems for 7.0M on a fork, which
   `testFork_everyCoinIssuesRebalancesAndRedeems` requires to fit), and swaps for that many legs do not fit, so an
   atomic fill that wide needs an executor that already holds the tokens, or names new units for some legs only.
 - **Two hundred is what the contracts carry, with a sixth to spare.** `MAX_COMPONENTS` is bounded by a transaction's
   gas, not by taste. Creation marks each token in transient storage in one pass, 10.2M at 200 (comparing every pair
-  would grow with the square of the count: 13.3M at 200, past the cap near 234), and on a factory with an oracle
-  values every leg at Pyth's prices, 13.9M at 200, which is what bounds creation. At 500 issue, redeem and the fill each pass the cap too. The gas test lets no path at `MAX_COMPONENTS` pass five sixths of the cap: an index that
+  would grow with the square of the count: 13.3M at 200, past the cap near 234). At 500 issue, redeem and the fill
+  each pass the cap too. The gas test lets no path at `MAX_COMPONENTS` pass five sixths of the cap: an index that
   exists must keep an exit that fits a transaction when a token transfers dearer than a mock or gas is repriced, as
   EIP-8037 reprices new storage on Sepolia (measured at commit `20ed37a`, not merged: `redeemSkipping` of
   100 with every component skipped needed a limit of 23.1M there). Do not raise the limit without measuring every
@@ -982,14 +962,15 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   not approved, on every chain, and the site lists the team's indexes. A partner is a wallet the owner approves, or the
   team creates the index and hands the partner the creator role with its fee (`transferCreator`, `acceptCreator`).
   Open creation is refused for its cost: with no price behind a creator's units, a creator could make an index off its
-  weights and drain it through its own auctions. Reopening it needs an answer to that first. It makes the team the
+  weights. Since every start is the roles' and quoted, a creator can no longer drain such an index through its own
+  auctions, but the gate stays, as said to the owner before that build; reopening it is the owner's call. It makes the team the
   issuer and gatekeeper of every index, which counsel's reading must cover.
 - **Creating is buying.** `createAndIssue` creates an index and issues its first shares in one call, the basket pulled
   from the creator. Paying for a creation in USDC or USDT is the app's to compose, with no new contract.
 - **Custom percentages, fixed coins.** Creators choose each coin and its weight. The coins never change: a new list is a
   new index, which the app's move to a successor index answers (not built). The weights change behind the creator's
   proposal and 7 days of notice, which the owner or guardian can cancel; a weight is never zero, so a coin is phased
-  out to one basis point; and a change is refused on a factory without an oracle.
+  out to one basis point. The next rebalance, under the roles' quote, moves the units to them.
 - **Up to 200 coins in one index**, the most every path carries with a sixth of a transaction to spare (the design rule
   "Two hundred is what the contracts carry"). Such an index mints in kind, through the builder or through
   `MintRequests`, never through the zap, which stops near 35. More needs another design, with creation, issue, redeem
@@ -1002,19 +983,22 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   first filler; the basket builder ships at launch.
 
 **Prices and the rebalance**
-- **The rebalance is judged on units.** No contract reads a price to settle a rebalance, issue, redeem or claim: the
-  executor names the units, and the index checks a gain in units against a falling bar. The owner's reason: security
-  against oracle attacks. Replacing the rebalance with fixed amounts per token is not taken.
-- **A price can only refuse.** On every mainnet factory a fill must also hold at Pyth's prices, and a creation must sit
-  within 5% of its weights there. Pyth is the one price source; Chainlink is refused. A Hermes plan is the cost.
-- **Ondo's tokens at Pyth's price times their sValue**, read from Ondo's `SyntheticSharesOracle` once settled; Ondo's
-  oracle gives no price, only the shares one token stands for. On Ethereum it holds 10 of the 353 tokens, so the
-  others can neither be created into an index nor moved by a fill there until Ondo registers them.
-- **A quote with a start**: the owner or guardian may post prices of their own with a start, which can only refuse a
-  fill. A hot key that narrows prices before each auction is not taken.
-- **The owner or guardian may restart a rebalance a week after any fill**, never before an index's first.
-- **Not built, for what each would add to go wrong**: fills open at any time at Pyth's price, an index holding other
-  indexes, gasless signed orders.
+- **The rebalance is judged on units, and no contract reads a price.** No contract reads a price to settle a
+  rebalance, create an index, issue, redeem or claim: the executor names the units, and the index checks a gain in
+  units against a falling bar. The owner's reason: security against oracle attacks. Replacing the rebalance with
+  fixed amounts per token is not taken.
+- **Reserve's way: every start is the roles', with their quote** (the owner's call of 2026-12-09, "lets build it that
+  way than", after asking how Reserve prices a rebalance and whether creators would gain power over other minters).
+  Only the owner or guardian starts a rebalance, each start posting prices of theirs and a tolerance that can only
+  refuse a fill; strangers and creators start nothing. Pyth's check on every fill (2026-11-22) and on creation went
+  with it, and so did Ondo's sValue read on chain, `PythPrices` and every price feed a listing carried: Pyth covered
+  part of the lists (265 of Base's 478 stocks), in US hours, behind a paid Hermes plan, and no provider prices them
+  all. Chainlink stays refused. What it costs, said to the owner before the build: the roles' Safes sign prices for
+  each rebalance of each index, weekly to quarterly, and an index whose roles sign nothing does not rebalance; no
+  funds are at risk. A hot key that narrows prices before each auction, Reserve's launcher, is not taken.
+- **Every fill restarts a week**, `MIN_REBALANCE_INTERVAL`, whatever its mask or quote; an index's own interval holds
+  its first rebalance alone.
+- **Not built, for what each would add to go wrong**: an index holding other indexes, gasless signed orders.
 
 **Chains, venues and currencies**
 - **Three deployments, each holding its chain's coins in kind**: Ethereum, BNB Chain and Base, sharing nothing. An index
@@ -1037,6 +1021,7 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   thin depth is no mark of a copy. A copy whose home chain is served in kind by BNB Chain's deployment is not listed on
   Ethereum.
 - **Ondo's stocks and ETFs**: every one with a Pyth feed, on Ethereum and BNB Chain, ANTon among them; none on Base.
+  The feed is the keeper's and the quote's source, read off chain; no contract reads it.
   Backed's xStocks are not listed. USDY and OUSG, Ondo's cash tokens, are not. Ondo's mint and redeem desk serves
   eligible non-US users only, and the legal question of offering stocks is the owner's and counsel's.
 - **Base**: the tokens Base issues (WETH, AERO, ZRO), the copies Base's own bridge mints of coins on Ethereum's list,

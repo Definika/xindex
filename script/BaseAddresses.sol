@@ -8,8 +8,8 @@ import {MainnetAddresses} from "./MainnetAddresses.sol";
 ///         tier, the mint currencies and Uniswap's contracts there. This is the only copy: `DeployChecks`,
 ///         `ConfigureWeighted` and `CheckToken` read it on chain 8453, and `test/fork/BaseAddresses.fork.t.sol` checks
 ///         it on chain (tokens by symbol and decimals, each bridged copy by the Ethereum token and the bridge it
-///         names, the router, the PoolManager and the V3 factory by their runtime code). Each token's Pyth feed
-///         is in `PriceFeeds`. Every address here was read on chain 8453, at block 60,490,874, and Coinbase's coins and
+///         names, the router, the PoolManager and the V3 factory by their runtime code). Every address here was read
+///         on chain 8453, at block 60,490,874, and Coinbase's coins and
 ///         stocks after it, every stock at block 68,156,651 (`docs/design/coinbase-on-base.md`, section 10).
 /// @dev The list follows the owner's rules: the coins issued on Base itself, each coin of Ethereum's
 ///      list whose copy Base's own bridge mints, proven on chain, and every coin and stock Coinbase issues on Base. Proven means three readings: the copy's `remoteToken()`
@@ -133,8 +133,7 @@ library BaseAddresses {
     // 0xef. An EVM without Base's precompiles cannot execute one, Foundry's before v1.8.4 among them, so the fork
     // suite drives these on Base's own node (`test/fork/BaseStocks.fork.t.sol`), and `CheckToken` does not read
     // them. The issuer's roles can block an address, pause, and seize a balance no policy exempts. In the order Base's
-    // asset list gives them. Pyth prices the share of 265; a stock without a feed is listed and held by no index
-    // until the owner sets one, which `PriceFeeds` records as kind `None`.
+    // asset list gives them.
     // ---------------------------------------------------------------------
     // The first ten, which the documentation and the tests name.
     /// @dev "NVIDIA Corporation", symbol NVDAc.
@@ -681,11 +680,6 @@ library BaseAddresses {
     address internal constant AERO_VOLATILE_FACTORY = 0x8E6a9FCd1d638CC760Ffba397605Fe3355dE76D2;
     /// @dev Aero's stable basic-pool factory (`metadex-public`, `pools-base.json`).
     address internal constant AERO_STABLE_FACTORY = 0x78589E876edcEbdce72ee3436ab3c9AD3a7cEF2D;
-    /// @dev Pyth's price contract, a proxy, through which the factory's `PythPrices` reads the price a fill is checked
-    ///      against. A filler posts a fresh update to it in its own transaction. Read
-    ///      on chain that day: it answers `priceFeedExists` for ETH/USD, and `DeployChecks` resolves it as it does the
-    ///      router.
-    address internal constant PYTH = 0x8250f4aF4B972684F7b336503E2D6dFeDeB1487a;
 
     /// @notice Every coin of the list: the two issued on Base, ZRO, the bridge's copies in the order Ethereum's list
     ///         holds their coins, the Coinbase Wrapped coins, then Coinbase's stocks.

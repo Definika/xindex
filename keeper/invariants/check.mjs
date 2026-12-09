@@ -54,9 +54,9 @@ export const required = (supply, units, scale) => (supply * units * scale) / BAC
 ///   claims, balances       totalClaims(token) and token.balanceOf(index), per component; a balance is null when
 ///                          balanceOf reverted
 ///   eta, keepMask          pendingRebalance()
-///   earliest, restartAllowedAt, proposalCount, rebalanceNonce
-/// The properties are the hub's invariant (CLAUDE.md, "Invariant") and the rebalance state machine's I1 to I4
-/// (docs/design/rebalance-state-machine.md, section 5).
+///   earliest, proposalCount, rebalanceNonce
+/// The properties are the hub's invariant (CLAUDE.md, "Invariant") and the rebalance state machine's I1 and I4
+/// (docs/design/rebalance-state-machine.md, section 5); its I2 and I3 went with the cooldown, which no start has now.
 export function checkIndex(s) {
   const at = { index: lower(s.index) };
   const n = BigInt(s.tokens.length);
@@ -106,14 +106,6 @@ export function checkIndex(s) {
     if (s.earliest + s.rebalanceDelay > s.eta) {
       breach("clock", { eta: s.eta, earliest: s.earliest, why: "I1: a proposal started before the interval ended" });
     }
-    // I2: no proposal starts before the cooldown a cancel set.
-    if (s.restartAllowedAt > s.eta) {
-      breach("clock", { eta: s.eta, restartAllowedAt: s.restartAllowedAt, why: "I2: a proposal before the cooldown" });
-    }
-  }
-  // I3: the cooldown and the interval never hold at once.
-  if (s.restartAllowedAt > s.now && s.earliest > s.now) {
-    breach("clock", { restartAllowedAt: s.restartAllowedAt, earliest: s.earliest, why: "I3: cooldown and interval" });
   }
   // I4: every fill settles a proposal.
   if (s.rebalanceNonce > s.proposalCount) {

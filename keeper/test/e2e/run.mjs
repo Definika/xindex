@@ -1,28 +1,27 @@
 // End-to-end test of the keeper on an anvil fork of Ethereum: real tokens and Uniswap V3 pools, the protocol's own
 // factory and hubs, KeeperExecutor, and keeper.mjs running as its own process against a fake Hermes this file serves.
-// The factory is deployed with Pyth's real contract, so a creation must sit on its weights at Pyth's prices and every
-// fill must also bring in, at them, what the auction's tolerance asks; the keeper posts Pyth's update with each fill.
-// Every price, the keeper's own and the ones the hubs read, comes from updates Pyth's contract verifies against five
-// keys this test installs (see pnau.mjs).
+// Only the guardian starts an auction, posting a quote at the test's prices, and every fill must also bring in, at
+// that quote, what it takes out less the quote's tolerance. No contract reads a price. The keeper's own prices come
+// from updates Pyth's contract verifies against five keys this test installs (see pnau.mjs), as Hermes' would be.
 //
 // Opt-in, like the repo's fork suites: needs an archive RPC.
 //   forge build && forge build --root keeper        # at the repo root
 //   MAINNET_RPC_URL=https://... npm run e2e          # in keeper/; FORK_BLOCK optional (default: head - 8)
 //
-// Five indexes, each a scenario:
-//   LQ   WETH/WBTC/LINK/UNI. LINK's own pool is pushed up 12%. Started, then filled only once the bar has fallen far
-//        enough for the fill to pay, through routes that include a two-hop buy. Later the guardian starts it again
-//        keeping UNI, and the keeper's fill leaves UNI's units alone.
+// Five indexes, each a scenario, all five started by the guardian:
+//   LQ   WETH/WBTC/LINK/UNI. LINK's own pool is pushed up 12%. Filled only once the bar has fallen far enough for the
+//        fill to pay, through routes that include a two-hop buy. Later the guardian starts it again keeping UNI, and
+//        the keeper's fill leaves UNI's units alone.
 //   MIX  WETH/JUP/NVDAon. JUP up 20%: the index sells JUP, which has no pool (kept as stock, at the keeper's price),
 //        and buys NVDAon, whose one pool asks far more than the keeper's price, so no route buys it within
-//        ROUTE_MAX_LOSS_BPS: not started until the executor holds NVDAon and its owner allows that stock (CF-1),
-//        then filled from it. Its need of NVDAon stands on the restock's board (NEEDS_FILE) while
-//        it cannot start, through its notice, and, once JUP moves again, a day before its next auction can start.
-//   DRY  WETH/APT. APT down 20%: the index would buy APT, which nobody routes or holds: never started.
-//   SHR  WETH/JUP. JUP up 20%: the index sells JUP, kept as stock, and buys WETH: started and filled.
+//        ROUTE_MAX_LOSS_BPS: filled from the stock the executor holds once its owner allows that stock (CF-1). Its
+//        need of NVDAon stands on the restock's board (NEEDS_FILE) before the guardian starts it, through its notice,
+//        and, once JUP moves again, a day before its next auction can start.
+//   DRY  WETH/APT. APT down 20%: the index would buy APT, which nobody routes or holds: never filled.
+//   SHR  WETH/JUP. JUP up 20%: the index sells JUP, kept as stock, and buys WETH: filled.
 //   ADV  WETH/SOL. SOL's price up 20% while its own pool stays where mainnet has it, far below: the SOL a fill would
 //        keep counts at what that pool pays, not at the keeper's price (XS-5), so the auction never pays and is never
-//        started.
+//        filled.
 // One fill is mined a slot late on purpose: it must revert cheaply (Expired) and be sent again.
 //
 // Then requests, on LQ: a buyer escrows USDC for shares and a seller shares for USDC, each bound to the basket it
@@ -68,11 +67,6 @@ const V3_FACTORY = "0x1F98431c8aD98523631AE4a59f267346ea31F984";
 const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 const TOKEN_BRIDGE = "0x3ee18B2214AFF97000D974cf647E7C347E8fa585";
 const USDT = "0xdAC17F958D2ee523a2206206994597C13D831ec7";
-const PYTH = "0x4305FB66699C3B2702D4d05CF36551390A4c69C6"; // Pyth's price contract on Ethereum (script/MainnetAddresses.sol)
-const pythAbi = parseAbi([
-  "function getUpdateFee(bytes[] updateData) view returns (uint256)",
-  "function updatePriceFeeds(bytes[] updateData) payable",
-]);
 const T = {
   WETH: { a: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", id: "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace", d: 18 },
   WBTC: { a: "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", id: "0xc9d8b075a5c69303365ae23633d4e085199bf5c520a3b90fed1322a0342ffc33", d: 8 },
@@ -290,8 +284,7 @@ hermesServer = http
 // ---------------------------------------------------------------------
 
 step("protocol");
-// The settlement arithmetic is a contract of its own, which the factory's implementation calls. The factory is given
-// Pyth's contract, and deploys the price reader its hubs value fills through (`PythPrices`).
+// The settlement arithmetic is a contract of its own, which the factory's implementation calls.
 const MATH = json(`${ROOT}out/WeightedMath.sol/WeightedMath.json`);
 const mathHash = await wallet.deployContract({ account: deployer, abi: MATH.abi, bytecode: MATH.bytecode.object, chain });
 const math = (await receiptOf(mathHash)).contractAddress;
@@ -299,60 +292,25 @@ const factoryHash = await wallet.deployContract({
   account: deployer,
   abi: FACTORY.abi,
   bytecode: FACTORY.bytecode.object,
-  // Ondo's SyntheticSharesOracle on Ethereum, from which the reader takes an Ondo leg's sValue.
-  args: [owner, guardian, PYTH, math, "0x9BC39DB6fbB44B91a48b8D5A6C208B82B1741bE6"],
+  args: [owner, guardian, math],
   chain,
 });
 const factory = (await receiptOf(factoryHash)).contractAddress;
-ok((await read(factory, FACTORY.abi, "PRICES")) !== zeroAddress, "the factory has a price reader on Pyth's contract");
-// Every coin is listed, and given its Pyth feed, a plain token's (`FeedKind.Token`), both behind LISTING_DELAY.
-const TOKEN_FEED = 1;
-for (const c of Object.values(T)) {
-  await send(owner, factory, FACTORY.abi, "proposeListing", [c.a]);
-  await send(owner, factory, FACTORY.abi, "proposePriceFeed", [c.a, { id: c.id, kind: TOKEN_FEED }]);
-}
+// Every coin is listed, behind LISTING_DELAY.
+for (const c of Object.values(T)) await send(owner, factory, FACTORY.abi, "proposeListing", [c.a]);
 await test.setNextBlockTimestamp({ timestamp: (await now()) + 2n * 86_400n + 1n });
 await test.mine({ blocks: 1 });
-for (const c of Object.values(T)) {
-  await send(owner, factory, FACTORY.abi, "executeListing", [c.a]);
-  await send(owner, factory, FACTORY.abi, "executePriceFeed", [c.a]);
-}
+for (const c of Object.values(T)) await send(owner, factory, FACTORY.abi, "executeListing", [c.a]);
 await send(owner, factory, FACTORY.abi, "setApprovedCreator", [creator, true]);
-
-/// Posts Pyth's update of `coins` at the test's prices, published now, as a creation or a fill must have it: the hubs
-/// read a price no older than MAX_PRICE_AGE. Anyone may post one, for Pyth's fee.
-async function postPrices(coins) {
-  const t = Number(await now());
-  const feeds = coins.map((c) => ({ id: c.id, ...prices.get(c.id.slice(2).toLowerCase()) }));
-  const update = [await encodeUpdate(feeds, t)];
-  const fee = await read(PYTH, pythAbi, "getUpdateFee", [update]);
-  const hash = await wallet.writeContract({ account: deployer, address: PYTH, abi: pythAbi, functionName: "updatePriceFeeds", args: [update], value: fee, chain });
-  if ((await receiptOf(hash)).status !== "success") throw new Error("Pyth refused the test's update");
-}
 
 /// The units of `coins` at `weights` (bps) for a share worth `value` dollars, at the test's prices.
 const unitsAt = (coins, weights, value) =>
   coins.map((c, i) => BigInt(Math.max(10_000, Math.ceil(((weights[i] / 1e4) * value * 10 ** c.d) / usdOf(c)))));
 
-// A creation off its weights at Pyth's prices is refused: 90/10 by value for an index of 50/50 (OffWeights).
-{
-  const offUnits = unitsAt([T.WETH, T.UNI], [9000, 1000], 1000);
-  await postPrices([T.WETH, T.UNI]);
-  const specs = [T.WETH, T.UNI].map((c, i) => ({ token: c.a, weight: 5000n, units: offUnits[i] }));
-  const params = { creatorFeeBps: 0, creatorStreamingBps: 0, maxPlatformFeeBps: 25, maxPlatformStreamingBps: 100, rebalanceInterval: 7 * 24 * 3600, gated: false, listed: true };
-  const refused = await pub
-    .simulateContract({ account: creator, address: factory, abi: FACTORY.abi, functionName: "createIndex", args: ["OFF", "OFF", specs, params] })
-    .then(() => null, (error) => error);
-  const why = refused === null ? "it was accepted" : String(refused.cause?.data?.errorName ?? refused.shortMessage ?? refused.message ?? refused);
-  ok(/OffWeights/.test(why) || /OffWeights/.test(String(refused?.message ?? "")), `a creation off its weights at Pyth's prices is refused (OffWeights; got: ${why.split("\n")[0]})`);
-}
-
 /// An index of `coins` with `weights` (bps), `shares` of it issued in kind, each share worth `value` dollars.
 async function createIndex(name, coins, weights, value, shares) {
   const units = unitsAt(coins, weights, value);
   const specs = coins.map((c, i) => ({ token: c.a, weight: BigInt(weights[i]), units: units[i] }));
-  // The creation reads every coin's price: on its weights within MAX_WEIGHT_DEVIATION, or refused.
-  await postPrices(coins);
   // No creator fee, any platform fee the policy charges, the shortest interval, open and listed.
   const params = {
     creatorFeeBps: 0,
@@ -387,6 +345,16 @@ const DRY = await createIndex("DRY", [T.WETH, T.APT], [5000, 5000], 1000, 100n *
 const SHR = await createIndex("SHR", [T.WETH, T.JUP], [5000, 5000], 1000, 100n * 10n ** 18n);
 const ADV = await createIndex("ADV", [T.WETH, T.SOL], [5000, 5000], 1000, 100n * 10n ** 18n);
 const names = { [LQ]: "LQ", [MIX]: "MIX", [DRY]: "DRY", [SHR]: "SHR", [ADV]: "ADV" };
+const coinsOf = { [LQ]: [T.WETH, T.WBTC, T.LINK, T.UNI], [MIX]: [T.WETH, T.JUP, T.NVDAON], [DRY]: [T.WETH, T.APT], [SHR]: [T.WETH, T.JUP], [ADV]: [T.WETH, T.SOL] };
+
+// The tolerance of every quote the guardian posts: what a fill may bring in under what it takes out, at the quote.
+const QUOTE_TOLERANCE = 3n * 10n ** 16n;
+/// The guardian starts `index`, keeping `keepMask`, with a quote at the test's prices now: dollars per raw unit of each
+/// leg, scaled by 1e30, the scale the guardian's own tool would choose (any scale serves: only ratios count).
+async function startQuoted(index, keepMask) {
+  const quote = coinsOf[index].map((c) => BigInt(Math.round(usdOf(c) * 1e8)) * 10n ** BigInt(22 - c.d));
+  return send(guardian, index, HUB, "startRebalance", [keepMask, quote, QUOTE_TOLERANCE]);
+}
 console.log(`  factory ${factory}; LQ ${LQ}, MIX ${MIX}, DRY ${DRY}, SHR ${SHR}`);
 
 const requestsHash = await wallet.deployContract({
@@ -532,17 +500,12 @@ const onBoard = (index, proposal, source, coin) =>
 // Starts
 // ---------------------------------------------------------------------
 
-step("first start check: one index starts, the best paying of those that can");
+step("the first check of auctions ahead: the keeper starts nothing, and the board asks for MIX's NVDAon");
 await settle();
-ok((await proposals(MIX)) === 0n && logged("MIX not starting: restock"), "MIX held back: no route and no stock of NVDAon");
-ok(onBoard(MIX, 1n, "start", T.NVDAON), "the board asks for MIX's NVDAon under the proposal a start would open");
-ok((await proposals(LQ)) + (await proposals(SHR)) === 1n, "one of LQ and SHR started: the bot starts one index a round");
-const startTx = await pub.getTransaction({
-  hash: (await pub.getContractEvents({ abi: HUB, eventName: "RebalanceStarted", fromBlock: BigInt(forkBlock) + 1n }))[0].transactionHash,
-});
-ok(startTx.value === 0n && startTx.from.toLowerCase() === keeperAccount.address.toLowerCase(), "the keeper's start is a plain call that carries no ether");
+for (const index of [LQ, MIX, DRY, SHR, ADV]) ok((await proposals(index)) === 0n, `${names[index]} not started: only the owner or guardian starts`);
+ok(onBoard(MIX, 1n, "ready", T.NVDAON), "the board asks for MIX's NVDAon under the proposal a start would open");
 
-step("the executor gets NVDAon stock; the rest start");
+step("the executor gets NVDAon stock; the guardian starts all five, each with a quote at the test's prices");
 const [mixTokens, mixUnits] = await read(MIX, HUB, "components");
 const mixSupply = await read(MIX, HUB, "totalSupply");
 const nvdaStock = (mixSupply * mixUnits[2]) / 10n ** 18n / 2n;
@@ -551,20 +514,16 @@ await deal(T.NVDAON.a, executor, nvdaStock);
 await send(execOwner, executor, EXECUTOR.abi, "setStockAllowance", [T.NVDAON.a, nvdaStock]);
 // What request fills may turn of the float into stock (RX-1, RX-9): the whole float, for this rehearsal.
 await send(execOwner, executor, EXECUTOR.abi, "setRequestUsdcAllowance", [2n ** 256n - 1n]);
-for (let round = 0; round < 5; round++) await mineBlocks(25);
-ok((await proposals(LQ)) === 1n, "LQ started");
-ok((await proposals(SHR)) === 1n, "SHR started: its sold JUP is kept, its WETH bought");
-ok((await proposals(MIX)) === 1n, "MIX started from stock");
+for (const index of [LQ, MIX, DRY, SHR, ADV]) await startQuoted(index, 0n);
+for (const index of [LQ, MIX, DRY, SHR, ADV]) ok((await proposals(index)) === 1n, `${names[index]} started by the guardian`);
+const startTx = await pub.getTransaction({
+  hash: (await pub.getContractEvents({ abi: HUB, eventName: "RebalanceStarted", fromBlock: BigInt(forkBlock) + 1n }))[0].transactionHash,
+});
+ok(startTx.value === 0n && startTx.from.toLowerCase() === guardian.toLowerCase(), "a start is the guardian's plain call, carrying no ether");
 await mineBlocks(25);
 ok(
   onBoard(MIX, 1n, "notice", T.NVDAON),
   "through MIX's notice, which no fill check reads, the board still asks for its NVDAon, under the key its fill carries",
-);
-// Five indexes are ready and four are judged a round, the richest first, so DRY, the smallest, is judged in a later one.
-ok((await proposals(DRY)) === 0n && logged("DRY not starting: restock"), "DRY held back: no route and no stock of APT");
-ok(
-  (await proposals(ADV)) === 0n && logged("ADV not starting: best case pays -"),
-  "ADV held back: the SOL it would keep counts at what SOL's pool pays, not at the keeper's price (XS-5)",
 );
 
 // ---------------------------------------------------------------------
@@ -606,8 +565,8 @@ ok(
   "and the keeper counts no strike for it: it reverted on its own deadline, which says nothing of the auction (RZ-15)",
 );
 for (const index of [LQ, MIX, SHR]) ok((await nonceOf(index)) === 1n, `${names[index]} filled`);
-ok((await nonceOf(DRY)) === 0n && (await proposals(DRY)) === 0n, "DRY never started");
-ok((await proposals(ADV)) === 0n, "ADV never started: a coin trading under its feed is not booked at the feed");
+ok((await nonceOf(DRY)) === 0n, "DRY never filled: nobody routes or holds APT");
+ok((await nonceOf(ADV)) === 0n, "ADV never filled: a coin trading under its feed is not booked at the feed (XS-5)");
 
 /// The settlement of `index`'s fill, from its Rebalanced event, and the keeper's transaction that made it.
 async function settlement(index) {
@@ -622,15 +581,10 @@ for (const index of [LQ, MIX, SHR]) {
     s.from.toLowerCase() === keeperAccount.address.toLowerCase() && s.gain >= s.bar && s.bar < 10n ** 16n,
     `${names[index]} filled by the keeper at a bar of ${Number(s.bar) / 1e18}, its gain ${Number(s.gain) / 1e18}`,
   );
-  // The hub valued the fill at Pyth's prices, read in the same transaction from the update the keeper posted.
-  const update = s.call.functionName === "fill" ? s.call.args[0].pythUpdate : [];
-  ok(update.length > 0, `${names[index]}'s fill carried Pyth's update (${update.length} of them)`);
-  // Pyth's fee is its contract's own: zero on Ethereum, BNB Chain and Base when read, whatever it is then.
-  const fee = update.length ? await read(PYTH, pythAbi, "getUpdateFee", [update]) : -1n;
-  ok(s.value === fee, `and paid exactly Pyth's fee for it (${s.value} wei of ${fee})`);
+  ok(s.call.functionName === "fill" && s.value === 0n, `${names[index]}'s fill is the executor's \`fill\`, carrying no ether`);
 }
 const lq = await settlement(LQ);
-// `fill(AuctionFill)`, since the keeper posts Pyth's update with it: one struct, its routes a field.
+// `fill(AuctionFill)`: one struct, its routes a field.
 const { routes } = lq.call.args[0];
 ok(
   routes.some((r, i) => lq.amountsIn[i] > 0n && (r.length - 2) / 2 === 66),
@@ -656,7 +610,7 @@ await mineBlocks(25);
 ok(!onBoard(MIX, 2n, "soon", T.NVDAON), "three days ahead, past PRESTOCK_LEAD_SECONDS, the board asks nothing of MIX");
 await mineAt(mixEarliest - 43_200n);
 await mineBlocks(25);
-ok((await proposals(MIX)) === 1n, "MIX is not started before it may be");
+ok((await proposals(MIX)) === 1n, "the keeper starts nothing");
 ok(onBoard(MIX, 2n, "soon", T.NVDAON), "half a day ahead, the board asks for the NVDAon of MIX's next auction");
 setUsd(T.JUP, 0.6);
 
@@ -668,9 +622,9 @@ step("the guardian starts LQ keeping UNI; LINK moves again; the keeper's fill le
 const KEEP_UNI = 8n; // LQ holds WETH, WBTC, LINK and UNI: UNI kept, three still move
 await mineAt(await read(LQ, HUB, "earliestRebalance"));
 const lqBefore = await proposals(LQ);
-await send(guardian, LQ, HUB, "startRebalance", [KEEP_UNI]);
+await startQuoted(LQ, KEEP_UNI);
 const [lqEta, lqMask] = await read(LQ, HUB, "pendingRebalance");
-ok((await proposals(LQ)) === lqBefore + 1n && lqMask === KEEP_UNI, "LQ started by the guardian with UNI kept, in a plain call");
+ok((await proposals(LQ)) === lqBefore + 1n && lqMask === KEEP_UNI, "LQ started by the guardian with UNI kept");
 await pushLink(1.1);
 const unitsBefore = await read(LQ, HUB, "recordedUnits");
 for (let t = lqEta; t <= lqEta + 4n * 3600n && (await nonceOf(LQ)) === 1n; t += 600n) {

@@ -20,7 +20,7 @@ import {LocalVenues} from "./LocalVenues.sol";
 contract RepoTest is Test {
     /// @dev keccak256 of the files `test_A712_theCiConfigIsPinnedWhole` pins whole: CI's workflow and the two Foundry
     ///      configs it runs. A change to one fails that test, which prints the new hash, until it is pinned here.
-    bytes32 private constant WORKFLOW_HASH = 0xc22104f4a647eb9f85fdd3f8f0e252a8ed9745b07a46000ce9c42f14448c24f7;
+    bytes32 private constant WORKFLOW_HASH = 0xe03fa71c75f6754cb89525ae48142ece2d600e4324e16276a335cd9f46b7c39a;
     bytes32 private constant FOUNDRY_TOML_HASH = 0x7767af5274b432f1750a9b4f277a8ad2350fa9bd2ab10418bf2e6b1071869cc3;
     bytes32 private constant KEEPER_FOUNDRY_TOML_HASH =
         0x5426d5180cca7c4ac15d7fb182272a805a3ce19a143d6c6f8c158f61765d7592;
@@ -145,8 +145,8 @@ contract RepoTest is Test {
     ///      keeps the old check green.
     function test_I09_XS17_theKnownLimitationsAreDocumented() public view {
         string memory section = _section(_read("docs/known-limitations.md"), "# Known limitations\n");
-        string[24] memory anchors = [
-            "**A lone executor keeps the index's distance from its weights.**",
+        string[25] memory anchors = [
+            "**A lone executor keeps up to the quote's tolerance.**",
             "**No mint, redeem or claim reads a price.**",
             "**One fill may not land on the weights.**",
             "**Wrapped legs rest on Wormhole.**",
@@ -158,6 +158,7 @@ contract RepoTest is Test {
             "**An exit sent during the auction can be overtaken by the fill.**",
             "**Minting can be paused; redeeming cannot.**",
             "**The guardian can stall rebalancing.**",
+            "**Only the owner or guardian starts a rebalance.**",
             "**Issuers can freeze components, and some can burn them.**",
             "**A request's surplus goes to the fastest filler.**",
             "**Circle and Tether freeze differently, and `MintRequests` cannot tell.**",
@@ -176,8 +177,13 @@ contract RepoTest is Test {
         }
         assertEq(_count(section, "\n- **"), anchors.length, "every limitation is pinned here, and only those");
         assertTrue(_contains(section, "until its own interval, 7 to 91 days"), "a fresh index waits its own interval");
-        assertTrue(_contains(section, "restarts only `MIN_REBALANCE_INTERVAL` for a rebalance without a keep mask"));
-        assertTrue(_contains(section, "A fair price therefore needs a bidder"), "the oracle-free rebalance's cost");
+        assertTrue(
+            _contains(section, "`MIN_REBALANCE_INTERVAL`, with a mask or without, under any quote"), "XS-3, RW-3"
+        );
+        assertTrue(_contains(section, "A fair\n  price therefore needs a bidder"), "the oracle-free rebalance's cost");
+        assertTrue(
+            _contains(section, "**Only the owner or guardian starts a rebalance.** Every start posts their quote")
+        );
         assertTrue(_contains(section, "five of seven named guardians suffice to mint"), "RX-6");
     }
 
@@ -357,11 +363,12 @@ contract RepoTest is Test {
     ///      the basket builder, `MintRequests`, and the weighted factory and index. v4's market-cap factory and hub are
     ///      deleted, and their ABIs with them; so are Stage B's hybrid factory, hybrid index and vault
     ///      (`audits/retired/stage-b.md`), and the guardian relay, which went with the price update its
-    ///      starts carried (`audits/retired/oracle.md`). A7-12: the step is pinned whole, so neither a
+    ///      starts carried (`audits/retired/oracle.md`), and the Pyth reader of the fills' check
+    ///      (`audits/retired/quoted-rebalance.md`). A7-12: the step is pinned whole, so neither a
     ///      contract left out nor a diff that stops failing passes.
     function test_XA44_A712_theAbisAreCommittedAndChecked() public view {
-        string[6] memory contracts =
-            ["IndexZap", "BasketBuilder", "MintRequests", "WeightedIndexFactory", "WeightedHub", "PythPrices"];
+        string[5] memory contracts =
+            ["IndexZap", "BasketBuilder", "MintRequests", "WeightedIndexFactory", "WeightedHub"];
         for (uint256 i = 0; i < contracts.length; ++i) {
             assertTrue(
                 _contains(_read(string.concat("abi/", contracts[i], ".json")), '"type": "function"'),
@@ -373,7 +380,7 @@ contract RepoTest is Test {
             string.concat(
                 "        run: |\n",
                 "          set -euo pipefail\n",
-                "          for contract in IndexZap BasketBuilder MintRequests WeightedIndexFactory WeightedHub PythPrices; do\n",
+                "          for contract in IndexZap BasketBuilder MintRequests WeightedIndexFactory WeightedHub; do\n",
                 "            forge inspect \"$contract\" abi --json > \"abi/$contract.json\"\n",
                 "          done\n",
                 "          git diff --exit-code abi/\n"
@@ -385,6 +392,7 @@ contract RepoTest is Test {
         assertFalse(vm.exists("abi/HybridIndexFactory.json"), "Stage B's factory ABI is gone");
         assertFalse(vm.exists("abi/IHybridIndex.json"), "and its index's");
         assertFalse(vm.exists("abi/XindexVault.json"), "and its vault's");
+        assertFalse(vm.exists("abi/PythPrices.json"), "the Pyth reader's ABI is gone");
     }
 
     /// @dev DA-10. A token config carried a list of excluded holders whose balances `IndexRule._supply` subtracted
@@ -691,9 +699,8 @@ contract RepoTest is Test {
 
     /// @dev No file in `src/` and no shipped ABI in `abi/` names a Chainlink feed, a pool's price or its oracle, and the
     ///      v3 price contracts are gone. Every file of both folders is read, Stage B's included, so a new file is covered
-    ///      without being listed; the price reader's own files alone are left out, when Pyth's check
-    ///      on a fill came in (`_isPriceReader`, `audits/retired/pyth-check.md`), and the scan holds them
-    ///      to Pyth alone (`test_onlyThePriceReaderReadsPyth`). A7-13: the words name the common ways to read a price
+    ///      without being listed. Nothing reads Pyth either (`test_noContractNamesPyth`). A7-13: the words name the
+    ///      common ways to read a price
     ///      (`_priceWords`), not five of them, and `test_A713_theScanFindsEveryPriceWord` shows the scan finds each.
     function test_A713_noContractReadsAPrice() public view {
         string[47] memory priceWords = _priceWords();
@@ -728,7 +735,7 @@ contract RepoTest is Test {
     ///      pool's slot 0, square-root price, observations and raw state; a V2 pair's reserves and cumulative prices;
     ///      TWAP oracles; quoters', routers' and ERC-7726 quotes; Curve's and Balancer's pool prices, rates and
     ///      queries; the lending markets', Band's, Chronicle's, Maker's, API3's and Tellor's oracles; a staked or vault
-    ///      token's exchange rate; and the retired `navPerToken`. Pyth's getters are V5-I4's words, allowed nowhere.
+    ///      token's exchange rate; and the retired `navPerToken`. Pyth's getters are `test_noContractNamesPyth`'s words.
     ///      A read through a name not listed here, or by raw selector, is review's to catch (A7-13).
     function _priceWords() internal pure returns (string[47] memory) {
         return [
@@ -790,52 +797,38 @@ contract RepoTest is Test {
         return "";
     }
 
-    /// @dev The price reader's own files: the one contract that reads Pyth, its interface, Pyth's read declaration and
-    ///      the stock token's multiplier, which it reads too. Nothing else in `src/` or `abi/` may read a price.
-    function _isPriceReader(string memory path) internal pure returns (bool) {
-        string[5] memory reader = [
-            "src/PythPrices.sol",
-            "src/interfaces/IPythPrices.sol",
-            "src/interfaces/IPythReader.sol",
-            "src/interfaces/IMultiplierToken.sol",
-            "abi/PythPrices.json"
-        ];
-        for (uint256 i = 0; i < reader.length; ++i) {
-            if (_endsWith(path, reader[i])) return true;
-        }
-        return false;
-    }
-
-    /// @dev A rebalance fill is checked against Pyth's prices, and one contract reads them:
-    ///      `PythPrices`. Pyth's reads (its stored price, its parse, its pushes, whether it knows a feed) appear in
-    ///      its files alone: the factory does not ask whether a feed exists. The vendored Pyth interfaces stay
-    ///      gone: `IPythReader` is a declaration of our own. A new file is covered without being listed. V5-I4's test,
-    ///      which allowed Pyth nowhere, is retired (`audits/retired/pyth-check.md`).
-    function test_onlyThePriceReaderReadsPyth() public view {
-        string[6] memory reads = [
-            "getPriceUnsafe",
-            "getPriceNoOlderThan",
-            "getEmaPrice",
-            "parsePriceFeedUpdates",
-            "updatePriceFeeds",
-            "priceFeedExists"
-        ];
+    /// @dev No contract reads Pyth: no file in `src/` or `abi/` names it or its reads, and the reader that checked a
+    ///      fill against its prices is gone with its interfaces (`audits/retired/quoted-rebalance.md`). The one price a
+    ///      contract sees is the quote the owner or guardian posts with a start, which only refuses. Every file of both
+    ///      folders is read, so a new file is covered without being listed.
+    function test_noContractNamesPyth() public view {
+        string[7] memory pythWords =
+            ["Pyth", "pyth", "PYTH", "parsePriceFeedUpdates", "getPrice", "updatePriceFeeds", "priceFeedExists"];
         uint256 read = 0;
         string[2] memory dirs = ["src", "abi"];
         for (uint256 d = 0; d < dirs.length; ++d) {
             VmSafe.DirEntry[] memory entries = vm.readDir(dirs[d], 8);
             for (uint256 i = 0; i < entries.length; ++i) {
                 string memory path = entries[i].path;
-                if (entries[i].isDir || _isFinderMetadata(path) || _isPriceReader(path)) continue;
+                if (entries[i].isDir || _isFinderMetadata(path)) continue;
                 ++read;
                 string memory text = vm.readFile(path);
-                for (uint256 j = 0; j < reads.length; ++j) {
-                    assertFalse(_contains(text, reads[j]), string.concat(path, " names ", reads[j]));
+                for (uint256 j = 0; j < pythWords.length; ++j) {
+                    assertFalse(_contains(text, pythWords[j]), string.concat(path, " names ", pythWords[j]));
                 }
             }
         }
         assertGt(read, 20, "every source and ABI file is read");
-        assertTrue(_contains(vm.readFile("src/PythPrices.sol"), "getPriceUnsafe"), "the reader is the one that reads");
+        string[5] memory gone = [
+            "src/PythPrices.sol",
+            "src/interfaces/IPythPrices.sol",
+            "src/interfaces/IPythReader.sol",
+            "src/interfaces/IMultiplierToken.sol",
+            "abi/PythPrices.json"
+        ];
+        for (uint256 i = 0; i < gone.length; ++i) {
+            assertFalse(vm.exists(gone[i]), string.concat(gone[i], " is gone"));
+        }
         assertFalse(vm.exists("src/interfaces/pyth"), "the vendored Pyth interfaces are gone");
     }
 
@@ -860,7 +853,7 @@ contract RepoTest is Test {
     function _assertNoPriceIn(string memory dir, string[47] memory priceWords) internal view returns (uint256 read) {
         VmSafe.DirEntry[] memory entries = vm.readDir(dir, 8);
         for (uint256 i = 0; i < entries.length; ++i) {
-            if (entries[i].isDir || _isFinderMetadata(entries[i].path) || _isPriceReader(entries[i].path)) continue;
+            if (entries[i].isDir || _isFinderMetadata(entries[i].path)) continue;
             string memory found = _priceWordIn(vm.readFile(entries[i].path), priceWords);
             assertEq(found, "", string.concat(entries[i].path, " names ", found));
             ++read;

@@ -897,7 +897,7 @@ contract IndexZapTest is XindexTest {
     function test_LR05_aRebalanceSettledDuringTheRefundStopsTheMint() public {
         _mintFor(alice, 1e18, 200e6);
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION());
 

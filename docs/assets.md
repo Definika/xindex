@@ -16,19 +16,15 @@ waiver.
 ## What a listing records
 
 A listing records the token's decimals, read from the token when the listing is proposed, and nothing else. They only
-bound the units an index may start with (`maxUnitsOf`) and scale the token's price. A token's Pyth feed is set apart
-from its listing: the owner proposes it (`proposePriceFeed(token, {id, kind})`), it takes effect
-after the same 2-day delay, and the guardian can cancel it. The kind says how the feed values the token: `Token`,
-the feed prices one whole token; `Vault`, the token is an ERC-4626 vault and the feed prices its asset; `Multiplier`,
-one token stands for `multiplier()` shares of what the feed prices; `SharesOracle`, one token stands for the sValue
-shares Ondo's `SyntheticSharesOracle` on the chain holds for it, used only once settled, as each of Ondo's tokens
-Pyth prices at its share's feed is (344 of 353,
-[`docs/design/ondo-svalue.md`](design/ondo-svalue.md)). Unlike a listing, a feed reaches every index from
-the moment it is set, but it can only refuse: a token without a feed cannot be moved by a rebalance fill or put in a
-new index, and a wrong feed can do no more than pass a fill the units already accept
-([`docs/design/pyth-check.md`](design/pyth-check.md)). `script/PriceFeeds.sol` names each
-chain's feeds for `ConfigureWeighted`, Ethereum's taken from `script/PythIds.sol`, which holds each coin's Pyth id
-with its feed's description, as the keeper's own catalogue does.
+bound the units an index may start with (`maxUnitsOf`). A listing carries no price feed, and no contract reads one:
+a rebalance is held to the prices the owner or guardian post with its start
+([`docs/design/rebalance.md`](design/rebalance.md), section 10). Whoever quotes or values a leg prices it off chain:
+an Ondo token at its share's price times the sValue Ondo's `SyntheticSharesOracle` holds for it
+([`docs/design/ondo-svalue.md`](design/ondo-svalue.md)), a Coinbase stock token at its share's price times its
+`multiplier()`. `script/PythIds.sol` holds each Ethereum coin's Pyth id with its feed's description, the keeper's
+price catalogue, which `keeper/bot/price-ids.mjs` carries for every chain; no contract or script reads it. Until
+2026-12-09 a listing's token also had a Pyth feed the owner set, which checked every fill
+([`docs/design/pyth-check.md`](design/pyth-check.md), retired).
 
 ## Listing process
 
@@ -92,9 +88,9 @@ none through Wormhole:
   while balances stay fixed. Each is a B20 token, a precompile of Base: an EVM without Base's precompiles cannot
   execute one, so `CheckToken` sends it for review unread, and `test/fork/BaseStocks.fork.t.sol` runs an index of
   them on Base's own node. The issuer can block an address, pause, and move a balance no policy exempts. Coinbase
-  offers them outside the United States only. Pyth has a feed for the share of 265 of them; the other 213 are
-  listed without one, and no index holds one until the owner sets it. BIRDc is among them: its token names
-  Smartbird, where Pyth's BIRD feed names Allbirds. Many had no supply yet when they were read.
+  offers them outside the United States only. Pyth has a feed for the share of 265 of them, which the keeper prices
+  its trades at; the other 213 have none, BIRDc among them: its token names Smartbird, where Pyth's BIRD feed names
+  Allbirds. The roles' quote prices any of the 478. Many had no supply yet when they were read.
 
 Backed's four wrappers on Base (wbCOIN, wbMSTR, wbNVDA, wbTSLA, over its older tokens) are not listed: no Pyth feed
 names their tokens, the rule Ethereum's list follows. Base's mint currencies are Circle's USDC

@@ -117,7 +117,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
     function _open(uint256 keepMask, uint256 into) internal {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
         if (keepMask != 0) vm.prank(guardian);
-        index.startRebalance(keepMask);
+        _startRebalance(index, keepMask);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + into);
     }
@@ -168,15 +168,15 @@ contract WeightedHubRebalanceTest is WeightedTest {
         uint256 earliest = index.lastRebalance() + index.MIN_REBALANCE_INTERVAL();
         vm.warp(earliest - 1);
         assertFalse(index.canStartRebalance());
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest));
-        index.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), owner, index, 0
+        );
 
         vm.warp(earliest);
         assertTrue(index.canStartRebalance());
         vm.expectEmit(address(index));
-        emit IWeightedHub.RebalanceStarted(1, 1, stranger, 0, earliest + 2 hours);
-        vm.prank(stranger);
-        index.startRebalance(0);
+        emit IWeightedHub.RebalanceStarted(1, 1, owner, 0, earliest + 2 hours);
+        _startRebalanceAs(owner, index, 0);
         (uint256 eta, uint256 keepMask) = index.pendingRebalance();
         assertEq(eta, earliest + 2 hours);
         assertEq(keepMask, 0);
@@ -188,20 +188,19 @@ contract WeightedHubRebalanceTest is WeightedTest {
         _open(0, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION());
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalancePending.selector, eta + index.AUCTION_DURATION()));
-        vm.prank(guardian);
-        index.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalancePending.selector, eta + index.AUCTION_DURATION()),
+            guardian,
+            index,
+            0
+        );
     }
 
     function test_startChecksTheKeepMask() public {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.startPrank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 8));
-        index.startRebalance(8);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 7));
-        index.startRebalance(7);
-        index.startRebalance(4);
-        vm.stopPrank();
+        _startRebalanceExpecting(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 8), guardian, index, 8);
+        _startRebalanceExpecting(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 7), guardian, index, 7);
+        _startRebalanceAs(guardian, index, 4);
         (, uint256 keepMask) = index.pendingRebalance();
         assertEq(keepMask, 4);
     }
@@ -210,22 +209,20 @@ contract WeightedHubRebalanceTest is WeightedTest {
     ///      it could only restart MIN_REBALANCE_INTERVAL: a stall for the guardian.
     function test_V5L2_aKeepMaskMustLeaveTwoMoving() public {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.startPrank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 6));
-        index.startRebalance(6);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 3));
-        index.startRebalance(3);
-        index.startRebalance(1);
-        vm.stopPrank();
+        _startRebalanceExpecting(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 6), guardian, index, 6);
+        _startRebalanceExpecting(abi.encodeWithSelector(IWeightedHub.InvalidKeepMask.selector, 3), guardian, index, 3);
+        _startRebalanceAs(guardian, index, 1);
     }
 
-    function test_R16_onlyTheOwnerOrGuardianPassesAKeepMask() public {
+    /// @dev R16: a keep mask is the owner's or guardian's alone. Since every start carries their quote, so is every
+    ///      start: a stranger is refused with a mask and without one, the moment the roles may start.
+    function test_R16_onlyTheOwnerOrGuardianStarts() public {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.expectRevert(abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger));
-        vm.prank(stranger);
-        index.startRebalance(1);
-        vm.prank(owner);
-        index.startRebalance(1);
+        assertTrue(index.canStartRebalance());
+        bytes memory refused = abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger);
+        _startRebalanceExpecting(refused, stranger, index, 1);
+        _startRebalanceExpecting(refused, stranger, index, 0);
+        _startRebalanceAs(owner, index, 1);
     }
 
     /// @dev A rebalance pays nobody for a price, so none of its entry points takes ether and the index never holds
@@ -234,10 +231,13 @@ contract WeightedHubRebalanceTest is WeightedTest {
     ///      whether or not they took ether, and the check passed with either overload made payable.
     function test_noRebalanceEntryPointTakesEther() public {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.deal(address(this), 3);
-        (bool started,) = address(index).call{value: 1}(abi.encodeWithSignature("startRebalance(uint256)", 0));
+        vm.deal(address(this), 2);
+        vm.deal(owner, 1);
+        bytes memory start = abi.encodeCall(index.startRebalance, (0, _anyQuote(3), ANY_TOLERANCE));
+        vm.prank(owner);
+        (bool started,) = address(index).call{value: 1}(start);
         assertFalse(started, "a start takes no ether");
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + _midpoint());
         uint256[] memory fair = _fair();
@@ -257,7 +257,10 @@ contract WeightedHubRebalanceTest is WeightedTest {
     // Cancel and restart
     // ---------------------------------------------------------------------
 
-    function test_R15_VR04_cancelHoldsStrangersOff() public {
+    /// @dev R15, VR-04: a cancel used to hold strangers off for REBALANCE_DELAY, so the owner and guardian had the first
+    ///      restart. Strangers never start now, so nothing needs holding: a cancel clears the proposal, the roles may
+    ///      restart in the same second, and a stranger is refused as before.
+    function test_R15_VR04_aCancelHoldsStrangersOffAndNotTheRoles() public {
         vm.expectRevert(IWeightedHub.NoPendingRebalance.selector);
         vm.prank(guardian);
         index.cancelRebalance();
@@ -268,26 +271,24 @@ contract WeightedHubRebalanceTest is WeightedTest {
         index.cancelRebalance();
 
         vm.expectEmit(address(index));
-        emit IWeightedHub.RebalanceCancelled(1, guardian, block.timestamp + 2 hours);
+        emit IWeightedHub.RebalanceCancelled(1, guardian);
         vm.prank(guardian);
         index.cancelRebalance();
         (uint256 eta,) = index.pendingRebalance();
         assertEq(eta, 0);
-        assertEq(index.restartAllowedAt(), block.timestamp + 2 hours);
+        (uint256[] memory quote, uint256 tolerance) = index.rebalanceQuote();
+        assertEq(quote.length, 0, "the quote went with the proposal");
+        assertEq(tolerance, 0);
 
-        assertFalse(index.canStartRebalance());
-        vm.expectRevert(abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger));
-        vm.prank(stranger);
-        index.startRebalance(0);
-        vm.prank(owner);
-        index.startRebalance(0);
+        assertTrue(index.canStartRebalance());
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger), stranger, index, 0
+        );
+        _startRebalanceAs(owner, index, 0);
         vm.prank(owner);
         index.cancelRebalance();
-
-        vm.warp(block.timestamp + 2 hours);
-        assertTrue(index.canStartRebalance());
-        vm.prank(stranger);
-        index.startRebalance(0);
+        _startRebalanceAs(guardian, index, 0);
+        assertEq(index.proposalCount(), 3);
     }
 
     /// @dev CA-S02: a cancel named no proposal, so it cancelled whichever was pending when it landed. A Safe's cancel
@@ -298,12 +299,10 @@ contract WeightedHubRebalanceTest is WeightedTest {
     function test_CAS02_aCancelBoundToItsProposalSparesTheNext() public {
         _open(0, 0);
         uint256 reviewed = index.proposalCount();
-        vm.startPrank(guardian);
+        vm.prank(guardian);
         index.cancelRebalance();
-        index.startRebalance(4);
-        vm.stopPrank();
+        _startRebalanceAs(guardian, index, 4);
         (uint256 eta, uint256 keepMask) = index.pendingRebalance();
-        uint256 cooldown = index.restartAllowedAt();
 
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.StaleProposal.selector, reviewed, reviewed + 1));
         vm.prank(owner);
@@ -311,7 +310,6 @@ contract WeightedHubRebalanceTest is WeightedTest {
         (uint256 etaAfter, uint256 maskAfter) = index.pendingRebalance();
         assertEq(etaAfter, eta, "the guardian's proposal stands");
         assertEq(maskAfter, keepMask, "with its mask");
-        assertEq(index.restartAllowedAt(), cooldown, "and no clock moved");
 
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.StaleProposal.selector, reviewed + 2, reviewed + 1));
         vm.prank(owner);
@@ -321,7 +319,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         index.cancelRebalance(reviewed + 1);
 
         vm.expectEmit(address(index));
-        emit IWeightedHub.RebalanceCancelled(reviewed + 1, owner, block.timestamp + 2 hours);
+        emit IWeightedHub.RebalanceCancelled(reviewed + 1, owner);
         vm.prank(owner);
         index.cancelRebalance(reviewed + 1);
         (etaAfter,) = index.pendingRebalance();
@@ -332,7 +330,10 @@ contract WeightedHubRebalanceTest is WeightedTest {
         index.cancelRebalance(reviewed + 1);
     }
 
-    function test_XA02_XA16_VR04_anExpiredAuctionHoldsStrangersOffUntilItsDelayPasses() public {
+    /// @dev XA-02, XA-16, VR-04: an auction nobody filled expires, and nothing fills it. Strangers, once held off for
+    ///      REBALANCE_DELAY after it, are held off for good; the owner and guardian restart at once, and a cancel of
+    ///      the expired proposal holds nobody off either.
+    function test_XA02_XA16_VR04_anExpiredAuctionHoldsStrangersOffForGood() public {
         _open(0, 0);
         (uint256 eta,) = index.pendingRebalance();
         uint256 end = eta + index.AUCTION_DURATION();
@@ -342,28 +343,27 @@ contract WeightedHubRebalanceTest is WeightedTest {
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceExpired.selector, end));
         executor.execute(index, fair, "");
         assertEq(index.currentBar(), 0);
-        assertFalse(index.canStartRebalance());
-        vm.expectRevert(abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger));
-        vm.prank(stranger);
-        index.startRebalance(0);
+        assertTrue(index.canStartRebalance(), "the roles may restart");
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger), stranger, index, 0
+        );
 
-        // A cancel of the expired proposal neither shortens nor extends the hold-off.
         vm.prank(guardian);
         index.cancelRebalance();
-        assertEq(index.restartAllowedAt(), end + 2 hours);
+        assertTrue(index.canStartRebalance());
 
         vm.warp(end + 2 hours);
-        assertTrue(index.canStartRebalance());
-        vm.prank(stranger);
-        index.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger), stranger, index, 0
+        );
+        _startRebalanceAs(owner, index, 0);
     }
 
     function test_theOwnerRestartsAtOnceAfterAnExpiry() public {
         _open(0, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION() + 1);
-        vm.prank(owner);
-        index.startRebalance(0);
+        _startRebalanceAs(owner, index, 0);
         assertEq(index.proposalCount(), 2);
     }
 
@@ -379,7 +379,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         index.previewRebalance(fair);
 
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceNotReady.selector, eta));
         executor.execute(index, fair, "");
@@ -565,7 +565,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         vm.prank(creator);
         WeightedHub empty = WeightedHub(factory.createIndex("Empty", "EMP", _defaultSpecs(), _params()));
         vm.warp(empty.lastRebalance() + empty.MIN_REBALANCE_INTERVAL());
-        empty.startRebalance(0);
+        _startRebalance(empty, 0);
         (uint256 eta,) = empty.pendingRebalance();
         vm.warp(eta);
         uint256[] memory doubled = _three(2 * ETH_UNITS, 2 * BTC_UNITS, 2 * USD_UNITS);
@@ -644,8 +644,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         frozen.setReadsBroken(true);
 
         vm.warp(three.lastRebalance() + three.MIN_REBALANCE_INTERVAL());
-        vm.prank(guardian);
-        three.startRebalance(4);
+        _startRebalanceAs(guardian, three, 4);
         (uint256 eta,) = three.pendingRebalance();
         vm.warp(eta + three.AUCTION_DURATION() / 2);
 
@@ -665,12 +664,10 @@ contract WeightedHubRebalanceTest is WeightedTest {
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.LegOutOfBounds.selector, 2, 20e18 - 1, 20e18, 20e18));
         executor.execute(three, fill, "");
 
-        // Without a mask: a stranger's rebalance, and an executor that names the frozen component's own units.
+        // Without a mask: the owner's rebalance, at once, and an executor that names the frozen component's own units.
         vm.prank(guardian);
         three.cancelRebalance();
-        vm.warp(three.restartAllowedAt());
-        vm.prank(stranger);
-        three.startRebalance(0);
+        _startRebalanceAs(owner, three, 0);
         (eta,) = three.pendingRebalance();
         vm.warp(eta + three.AUCTION_DURATION() / 2);
         fill[2] = 20e18;
@@ -760,7 +757,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         executor.setMode(MockWeightedExecutor.Mode.Reentrant);
         executor.execute(index, _fair(), "");
         bytes[] memory errors = executor.reentryErrors();
-        assertEq(errors.length, 13, "every entry point that mints, burns, pays, accrues or rebalances (XS-18)");
+        assertEq(errors.length, 12, "every entry point that mints, burns, pays, accrues or rebalances (XS-18)");
         for (uint256 i = 0; i < errors.length; ++i) {
             assertEq(errors[i], abi.encodeWithSelector(ReentrancyGuard.ReentrancyGuardReentrantCall.selector));
         }
@@ -783,7 +780,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         gold.addBlackList(address(three));
 
         vm.warp(three.lastRebalance() + three.MIN_REBALANCE_INTERVAL());
-        three.startRebalance(0);
+        _startRebalance(three, 0);
         (uint256 eta,) = three.pendingRebalance();
         vm.warp(eta + three.AUCTION_DURATION() / 2);
         // ETH at $2,200 and gold at 90 cents: the fair fill sells ETH and buys BTC and gold.
@@ -816,7 +813,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         losing.setLosing(true);
 
         vm.warp(two.lastRebalance() + two.MIN_REBALANCE_INTERVAL());
-        two.startRebalance(0);
+        _startRebalance(two, 0);
         (uint256 eta,) = two.pendingRebalance();
         vm.warp(eta + two.AUCTION_DURATION() / 2);
         uint256[] memory prices = new uint256[](2);
@@ -951,7 +948,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         _issue(dust, alice, 40);
         assertEq(eth.balanceOf(address(dust)), 1);
         vm.warp(dust.lastRebalance() + dust.MIN_REBALANCE_INTERVAL());
-        dust.startRebalance(0);
+        _startRebalance(dust, 0);
         (uint256 eta,) = dust.pendingRebalance();
         vm.warp(eta + 2 hours);
 
@@ -979,7 +976,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
         WeightedHub small = WeightedHub(factory.createIndex("Small", "SML", _defaultSpecs(), _params()));
         _issue(small, alice, 1e18 - 1);
         vm.warp(small.lastRebalance() + small.MIN_REBALANCE_INTERVAL());
-        small.startRebalance(0);
+        _startRebalance(small, 0);
         (uint256 eta,) = small.pendingRebalance();
         vm.warp(eta + _midpoint());
 
@@ -1242,8 +1239,7 @@ contract WeightedHubRebalanceTest is WeightedTest {
     ///      second: two basis points of weight gain too little for any earlier bar. Returns the fill's time.
     function _xs3SliverFill(WeightedHub quarterly, uint256 interval) internal returns (uint256 fillTime) {
         vm.warp(quarterly.lastRebalance() + interval);
-        vm.prank(guardian);
-        quarterly.startRebalance(1);
+        _startRebalanceAs(guardian, quarterly, 1);
         (uint256 eta,) = quarterly.pendingRebalance();
         vm.warp(eta + quarterly.AUCTION_DURATION());
         executor.execute(quarterly, _three(166_633, 2 * 5e12, 2 * 10_000), "");
@@ -1251,9 +1247,10 @@ contract WeightedHubRebalanceTest is WeightedTest {
         assertEq(quarterly.lastRebalance(), fillTime);
     }
 
-    /// @dev After a sliver fill, anyone may start a rebalance without a mask MIN_REBALANCE_INTERVAL later, not the
-    ///      index's 91 days, so the stall outlasts a guardian's replacement by at most that week, as documented.
-    function test_XS3_aKeepMaskFillRestartsOnlyTheMinimumIntervalForStrangers() public {
+    /// @dev After a sliver fill behind a keep mask the owner or guardian may start again MIN_REBALANCE_INTERVAL later,
+    ///      not the index's 91 days, and not a second before, so the stall outlasts a guardian's replacement by at
+    ///      most that week, as documented. Strangers start nothing at any time.
+    function test_XS3_aKeepMaskFillRestartsOnlyTheMinimumInterval() public {
         (WeightedHub quarterly, uint256 interval) = _xs3Index();
         uint256 fillTime = _xs3SliverFill(quarterly, interval);
         uint256 earliest = fillTime + quarterly.MIN_REBALANCE_INTERVAL();
@@ -1261,59 +1258,55 @@ contract WeightedHubRebalanceTest is WeightedTest {
 
         vm.warp(earliest - 1);
         assertFalse(quarterly.canStartRebalance());
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest));
-        quarterly.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), owner, quarterly, 0
+        );
 
         vm.warp(earliest);
         assertTrue(quarterly.canStartRebalance(), "a week after the sliver, not a quarter");
-        vm.prank(stranger);
-        quarterly.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IXindexErrors.Unauthorized.selector, stranger), stranger, quarterly, 0
+        );
+        _startRebalanceAs(owner, quarterly, 0);
         (uint256 eta, uint256 keepMask) = quarterly.pendingRebalance();
         assertEq(eta, earliest + quarterly.REBALANCE_DELAY());
         assertEq(keepMask, 0);
     }
 
-    /// @dev A fill restarts the index's own interval for strangers however little it traded, so a sliver filled at
-    ///      an auction's last second would hold a quarterly index off its weights for a quarter. The owner or guardian
-    ///      may start again MIN_REBALANCE_INTERVAL after any fill, with or without a mask, and not a second before.
+    /// @dev The index's own interval is the wait before its first rebalance alone. A sliver filled at an auction's
+    ///      last second without a mask restarts MIN_REBALANCE_INTERVAL as a masked one does, so it holds a quarterly
+    ///      index off its weights for a week, not a quarter. Either role starts again then, with or without a mask,
+    ///      and not a second before.
     function test_theOwnerOrGuardianRestartsAWeekAfterAnyFill() public {
         (WeightedHub quarterly, uint256 interval) = _xs3Index();
-        // A stranger's start, and a sliver filled without a mask at the auction's last second.
+        // The guardian's start, and a sliver filled without a mask at the auction's last second.
         vm.warp(quarterly.lastRebalance() + interval);
-        vm.prank(stranger);
-        quarterly.startRebalance(0);
+        _startRebalanceAs(guardian, quarterly, 0);
         (uint256 eta,) = quarterly.pendingRebalance();
         vm.warp(eta + quarterly.AUCTION_DURATION());
         executor.execute(quarterly, _three(166_633, 2 * 5e12, 2 * 10_000), "");
         uint256 fillTime = block.timestamp;
-        uint256 strangersEarliest = fillTime + interval;
-        assertEq(quarterly.earliestRebalance(), strangersEarliest, "the whole quarter, for strangers");
+        uint256 earliest = fillTime + quarterly.MIN_REBALANCE_INTERVAL();
+        assertEq(quarterly.earliestRebalance(), earliest, "a week, not the quarter");
 
-        uint256 rolesEarliest = fillTime + quarterly.MIN_REBALANCE_INTERVAL();
         address[2] memory roles = [owner, guardian];
-        vm.warp(rolesEarliest - 1);
+        vm.warp(earliest - 1);
+        assertFalse(quarterly.canStartRebalance());
         for (uint256 i = 0; i < roles.length; ++i) {
-            vm.prank(roles[i]);
-            vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, rolesEarliest));
-            quarterly.startRebalance(0);
+            _startRebalanceExpecting(
+                abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), roles[i], quarterly, 0
+            );
         }
 
-        vm.warp(rolesEarliest);
-        assertFalse(quarterly.canStartRebalance(), "strangers still wait out the quarter");
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, strangersEarliest));
-        quarterly.startRebalance(0);
-
         // Each role starts, a week after the sliver: the guardian without a mask, the owner with one.
-        vm.prank(guardian);
-        quarterly.startRebalance(0);
+        vm.warp(earliest);
+        assertTrue(quarterly.canStartRebalance());
+        _startRebalanceAs(guardian, quarterly, 0);
         (eta,) = quarterly.pendingRebalance();
-        assertEq(eta, rolesEarliest + quarterly.REBALANCE_DELAY());
+        assertEq(eta, earliest + quarterly.REBALANCE_DELAY());
         vm.prank(guardian);
         quarterly.cancelRebalance();
-        vm.prank(owner);
-        quarterly.startRebalance(1);
+        _startRebalanceAs(owner, quarterly, 1);
         (, uint256 keepMask) = quarterly.pendingRebalance();
         assertEq(keepMask, 1);
     }
@@ -1364,8 +1357,8 @@ contract WeightedHubRebalanceTest is WeightedTest {
 
     /// @dev RW-3: a quote that refuses every trade worth making still passes a fill that takes nothing out, and such
     ///      a sliver, filled by the role that posted the quote, settled the proposal and restarted the index's whole
-    ///      interval, up to 91 days, for the owner and a new guardian too. Either now starts again a
-    ///      week later, so the hold outlasts a guardian's replacement by that week at most, as a keep mask's does.
+    ///      interval, up to 91 days. Every fill now restarts MIN_REBALANCE_INTERVAL, so the sliver holds the index
+    ///      off its weights for a week at most, which a new guardian or the owner then ends.
     function test_RW3_aSliverUnderAQuoteHoldsTheRolesOffAWeekNotAQuarter() public {
         (WeightedHub quarterly, uint256 interval) = _xs3Index();
         vm.warp(quarterly.lastRebalance() + interval);
@@ -1377,44 +1370,38 @@ contract WeightedHubRebalanceTest is WeightedTest {
         vm.warp(eta + quarterly.AUCTION_DURATION());
         // The sliver: the two smallest legs doubled, nothing taken out.
         executor.execute(quarterly, _three(166_633, 2 * 5e12, 2 * 10_000), "");
-        uint256 fillTime = block.timestamp;
-        assertEq(quarterly.earliestRebalance(), fillTime + interval, "no mask: the whole quarter, for strangers");
+        uint256 rolesEarliest = block.timestamp + quarterly.MIN_REBALANCE_INTERVAL();
+        assertEq(quarterly.earliestRebalance(), rolesEarliest, "a week, not the quarter");
 
-        uint256 rolesEarliest = fillTime + quarterly.MIN_REBALANCE_INTERVAL();
         vm.warp(rolesEarliest - 1);
-        vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, rolesEarliest));
-        quarterly.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, rolesEarliest), owner, quarterly, 0
+        );
         vm.warp(rolesEarliest);
-        vm.prank(owner);
-        quarterly.startRebalance(0);
+        _startRebalanceAs(owner, quarterly, 0);
         (eta,) = quarterly.pendingRebalance();
         assertEq(eta, rolesEarliest + quarterly.REBALANCE_DELAY(), "the owner reopens it a week on");
     }
 
     /// @dev The short restart holds for a start with a mask too, so the guardian can renew a keep around a component
-    ///      that cannot move as soon as a stranger could start without one, and not a second before; a fill without a
-    ///      mask then restores the index's own interval.
+    ///      that cannot move a week on, and not a second before; a fill without a mask restarts the same week.
     function test_XS3_theGuardianCanRenewAKeepAWeekOn() public {
         (WeightedHub quarterly, uint256 interval) = _xs3Index();
         uint256 fillTime = _xs3SliverFill(quarterly, interval);
         uint256 earliest = fillTime + quarterly.MIN_REBALANCE_INTERVAL();
         vm.warp(earliest - 1);
-        vm.prank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest));
-        quarterly.startRebalance(1);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), guardian, quarterly, 1
+        );
         vm.warp(earliest);
-        vm.prank(guardian);
-        quarterly.startRebalance(1);
+        _startRebalanceAs(guardian, quarterly, 1);
         (, uint256 keepMask) = quarterly.pendingRebalance();
         assertEq(keepMask, 1, "the keep is renewed a week on");
         vm.prank(guardian);
         quarterly.cancelRebalance();
 
-        // A fill of every leg puts the index back on its own interval.
-        vm.warp(block.timestamp + quarterly.REBALANCE_DELAY());
-        vm.prank(stranger);
-        quarterly.startRebalance(0);
+        // A fill of every leg restarts the same week.
+        _startRebalanceAs(owner, quarterly, 0);
         (uint256 eta,) = quarterly.pendingRebalance();
         vm.warp(eta);
         uint256[] memory units = quarterly.recordedUnits();
@@ -1422,8 +1409,11 @@ contract WeightedHubRebalanceTest is WeightedTest {
             units[i] *= 2;
         }
         executor.execute(quarterly, units, "");
-        assertEq(quarterly.earliestRebalance(), block.timestamp + interval, "a fill without a mask: the full interval");
-        vm.warp(block.timestamp + quarterly.MIN_REBALANCE_INTERVAL());
+        uint256 next = block.timestamp + quarterly.MIN_REBALANCE_INTERVAL();
+        assertEq(quarterly.earliestRebalance(), next, "a fill without a mask: the week too");
+        vm.warp(next - 1);
         assertFalse(quarterly.canStartRebalance());
+        vm.warp(next);
+        assertTrue(quarterly.canStartRebalance());
     }
 }

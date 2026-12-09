@@ -2,8 +2,7 @@
 pragma solidity 0.8.28;
 
 /// @notice The Pyth price id of each listed Ethereum coin: the keeper's price catalogue, which its own tests pin
-///         (`keeper/`), and the ids `script/PriceFeeds.sol` gives the factory, which the check that can only refuse a
-///         fill reads (`docs/design/pyth-check.md`). No contract reads this file. The keeper values its own trades at
+///         (`keeper/`). No contract reads this file. The keeper values its own trades at
 ///         these feeds, off chain, at its own risk. Read from Pyth's Hermes
 ///         catalogue (`/v2/price_feeds`), each checked to name its coin by the feed's description, given beside it.
 ///         WETH takes ETH/USD: it redeems one for one on chain, and ETH/USD is Pyth's deepest feed. WBTC takes WBTC/USD,

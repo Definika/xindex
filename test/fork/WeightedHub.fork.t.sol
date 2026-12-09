@@ -109,7 +109,7 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
             );
         }
 
-        factory = new WeightedIndexFactory(address(this), guardian, address(0), address(new WeightedMath()), address(0));
+        factory = new WeightedIndexFactory(address(this), guardian, address(new WeightedMath()));
         factory.setApprovedCreator(creator, true);
         zap = new IndexZap(
             IIndexFactory(address(factory)), IUniversalRouter(A.UNIVERSAL_ROUTER), LocalVenues.none(), A.USDC, A.USDT
@@ -394,13 +394,23 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
         }
     }
 
+    /// @dev The guardian starts with `keepMask`, or the owner, this test, without one, each posting a quote that
+    ///      refuses next to nothing: the bar decides these fills, which the tests price from the pools.
     function _openAuction(WeightedHub index, uint256 keepMask, uint256 into) internal {
-        vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
+        vm.warp(index.earliestRebalance());
+        uint256[] memory quote = _anyQuote(index.componentCount());
         if (keepMask != 0) vm.prank(guardian);
-        else vm.prank(stranger);
-        index.startRebalance(keepMask);
+        index.startRebalance(keepMask, quote, 1e18 - 1);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + into);
+    }
+
+    /// @dev One unit of account per raw unit of every component.
+    function _anyQuote(uint256 n) internal pure returns (uint256[] memory prices) {
+        prices = new uint256[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            prices[i] = 1;
+        }
     }
 
     /// @dev As the test's own executor: it brings what the index needs from inventory, as a market maker would.
@@ -718,7 +728,7 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
         assertEq(out[3], 0);
     }
 
-    /// @dev Nobody fills: the auction expires, a stranger waits out the hold-off, the owner may restart at once.
+    /// @dev Nobody fills: the auction expires, and the owner restarts at once.
     function testFork_drill_nobodyFills() public {
         _discover(4);
         Coin[] memory picked = _blueChips();
@@ -732,8 +742,8 @@ contract WeightedHubForkTest is Test, IRebalanceExecutor {
         (uint256 eta,) = index.pendingRebalance();
         vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceExpired.selector, eta + index.AUCTION_DURATION()));
         index.executeRebalance(fill, "");
-        assertFalse(index.canStartRebalance());
-        index.startRebalance(0); // the test contract is the factory's owner
+        assertTrue(index.canStartRebalance(), "the owner restarts at once");
+        index.startRebalance(0, _anyQuote(4), 1e18 - 1); // the test contract is the factory's owner
         (uint256 again,) = index.pendingRebalance();
         // Five percent off its weights the index gains 0.12% from a fair fill, which the bar reaches inside three
         // hours.

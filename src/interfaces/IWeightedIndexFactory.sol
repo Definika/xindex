@@ -4,15 +4,14 @@ pragma solidity 0.8.28;
 import {IIndexFactory} from "./IIndexFactory.sol";
 import {IXindexErrors} from "./IXindexErrors.sol";
 import {IWeightedHub} from "./IWeightedHub.sol";
-import {IPythPrices} from "./IPythPrices.sol";
 
 /// @title IWeightedIndexFactory
 /// @notice Creates indexes whose creators choose each component's weight. Only an account the owner approved creates
 ///         one ({setApprovedCreator}). Components come from a whitelist that the owner lists behind a timelock.
 /// @dev "Owner only" functions revert with OpenZeppelin's `OwnableUnauthorizedAccount` for any other caller.
-///      "Owner or guardian" functions revert with `Unauthorized`. No issue, redeem or claim reads a price. A rebalance
-///      fill is checked against Pyth's prices through {PRICES}, at the feed each token's {priceFeedOf} names, and
-///      that check can only refuse a fill.
+///      "Owner or guardian" functions revert with `Unauthorized`. No contract reads a feed, and no issue, redeem or claim
+///      reads a price. A rebalance fill is checked against the quote the owner or guardian posts with its start
+///      (`IWeightedHub.startRebalance`), which can only refuse a fill.
 interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice One component of an index to create.
     /// @param token A whitelisted token.
@@ -101,17 +100,11 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     event GuardianChangeCancelled(address indexed newGuardian);
     /// @notice The guardian changed.
     event GuardianSet(address indexed previousGuardian, address indexed newGuardian);
-    /// @notice A change of `token`'s price feed was proposed, executable from `eta`.
-    event PriceFeedProposed(address indexed token, bytes32 id, IPythPrices.FeedKind kind, uint256 eta);
-    /// @notice `token`'s pending price feed change was cancelled.
-    event PriceFeedCancelled(address indexed token);
     /// @notice `index`'s creator proposed new `weights`, which apply from `eta`.
     event WeightsProposed(address indexed index, uint256[] weights, uint256 eta);
     /// @notice A pending change of `index`'s weights was cancelled: by its creator, the owner or the guardian, or by
     ///         the creator role moving on.
     event WeightsCancelled(address indexed index);
-    /// @notice `token`'s price feed is now `id`, valued as `kind`; `None` removes it.
-    event PriceFeedSet(address indexed token, bytes32 id, IPythPrices.FeedKind kind);
 
     /// @notice {createIndex} from `account`, which the owner has not approved to create indexes.
     error CreatorNotApproved(address account);
@@ -127,9 +120,6 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     error UnitsOutOfRange(address token, uint256 units);
     /// @notice A weight is zero or above TOTAL_WEIGHT, or the weights do not sum to TOTAL_WEIGHT.
     error InvalidWeights();
-    /// @notice At Pyth's prices `token`'s units are `valueShare` of the index's value, in TOTAL_WEIGHT's units, further
-    ///         than MAX_WEIGHT_DEVIATION from its `weight`: the index would start off its weights.
-    error OffWeights(address token, uint256 weight, uint256 valueShare);
     /// @notice An index with this address already exists: the same creator, name, symbol and contents.
     error IndexAlreadyExists(address index);
     /// @notice `token` has no code.
@@ -176,36 +166,18 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     error InvalidFeePolicy();
     /// @notice {openMinting} on `index`, which is not gated.
     error NotGated(address index);
-    /// @notice The factory was deployed without an oracle, so it has no price feeds to set.
-    error NoOracle();
-    /// @notice A feed of a kind other than `None` names no id, or one of kind `None` names an id.
-    error InvalidPriceFeed(bytes32 id);
-    /// @notice A price feed change for `token` is already pending, executable from `eta`.
-    error PriceFeedPending(address token, uint256 eta);
-    /// @notice No price feed change is pending for `token`.
-    error NoPendingPriceFeed(address token);
     /// @notice `index` has no pending change of weights.
     error NoPendingWeights(address index);
     /// @notice `index`'s pending weights apply from `eta`.
     error WeightsNotReady(address index, uint256 eta);
     /// @notice `index`'s pending weights could apply until `deadline`, which has passed.
     error WeightsExpired(address index, uint256 deadline);
-    /// @notice `token`'s price feed change is executable only from `eta`.
-    error PriceFeedNotReady(address token, uint256 eta);
-    /// @notice `token`'s price feed change expired at `deadline`, unexecuted.
-    error PriceFeedExpired(address token, uint256 deadline);
 
     /// @notice Fewest components an index can hold: one alone is always on its weight.
     function MIN_COMPONENTS() external view returns (uint256);
 
     /// @notice Most components an index can hold.
     function MAX_COMPONENTS() external view returns (uint256);
-
-    /// @notice How far, relative to its weight (1e18 = 100%), a component's share of a new index's value at Pyth's
-    ///         prices may lie from that weight, on a factory with an oracle: 5%. A creator who could name units far
-    ///         from the weights could drain the index through its own rebalance auctions; within 5% of each weight the
-    ///         index starts about a thousandth of its value or less from its weights.
-    function MAX_WEIGHT_DEVIATION() external view returns (uint256);
 
     /// @notice What every index's weights sum to: they are in basis points.
     function TOTAL_WEIGHT() external view returns (uint256);
@@ -393,8 +365,6 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     ///         - Only an approved creator (CreatorNotApproved otherwise).
     ///         - Takes the fee rates from `params` and the current policy.
     ///         - `msg.value` must equal the policy's creation fee; it is forwarded to the platform recipient.
-    ///         - On a factory with an oracle, each component's units must lie within MAX_WEIGHT_DEVIATION of its
-    ///           weight at Pyth's prices (OffWeights otherwise), so the caller posts Pyth's update first.
     ///         The index is created with no shares. An index narrow enough for one transaction is created with its
     ///         first issue instead, by {createAndIssue}.
     /// @param components Between MIN_COMPONENTS and MAX_COMPONENTS distinct whitelisted tokens, with their weights and
@@ -463,16 +433,6 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice Owner or guardian. Removes `token` from the whitelist; existing indexes keep it.
     function delist(address token) external;
 
-    /// @notice The contract that values a rebalance fill at Pyth's prices (`IPythPrices`), which this factory deployed
-    ///         with its implementation; zero for a factory without an oracle. Every index of this factory reads it.
-    function PRICES() external view returns (address);
-
-    /// @notice `token`'s price feed: Pyth's id and how it values the token. `None` when it has none, and a fill that
-    ///         moves the token then reverts. It reaches every index of this factory from the moment it is set: a feed
-    ///         can only make a fill refused or let one through that the units already accept, so it holds no power
-    ///         over funds.
-    function priceFeedOf(address token) external view returns (IPythPrices.PriceFeed memory);
-
     // ---------------------------------------------------------------------
     // Changing an index's weights (`docs/design/changeable-weights.md`)
     // ---------------------------------------------------------------------
@@ -487,11 +447,11 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     /// @notice `index`'s pending weights and when they apply; both empty when none is pending.
     function pendingWeights(address index) external view returns (uint256[] memory weights, uint256 eta);
 
-    /// @notice `index`'s creator only, on a factory with an oracle. Proposes new `weights` for `index`'s components,
+    /// @notice `index`'s creator only. Proposes new `weights` for `index`'s components,
     ///         in component order: each at least one basis point, all summing to TOTAL_WEIGHT, as at creation. Its
     ///         coins never change. Replaces a pending proposal and restarts the delay. Applies from `block.timestamp`
-    ///         plus WEIGHTS_DELAY, by anyone, within PROPOSAL_WINDOW after that. Reverts NotIndex, Unauthorized,
-    ///         NoOracle or InvalidWeights.
+    ///         plus WEIGHTS_DELAY, by anyone, within PROPOSAL_WINDOW after that. Reverts NotIndex, Unauthorized or
+    ///         InvalidWeights. The index's next rebalance, under the roles' quote, moves its units to them.
     function proposeWeights(address index, uint256[] calldata weights) external;
 
     /// @notice `index`'s creator, the owner or the guardian. Cancels `index`'s pending weights. Reverts Unauthorized
@@ -502,22 +462,6 @@ interface IWeightedIndexFactory is IIndexFactory, IXindexErrors {
     ///         after it; the index's units follow at its next rebalance. Reverts NoPendingWeights, WeightsNotReady,
     ///         WeightsExpired, or the hub's RebalancePending while a rebalance is live.
     function executeWeights(address index) external;
-
-    /// @notice `token`'s pending price feed change and when it becomes executable; `eta` zero when none was proposed.
-    ///         An expired one keeps its `eta`: it is executable only within PROPOSAL_WINDOW of it.
-    function pendingPriceFeed(address token) external view returns (IPythPrices.PriceFeed memory feed, uint256 eta);
-
-    /// @notice Owner only. Proposes `feed` as `token`'s price feed, or kind `None` to remove it. The id is not checked
-    ///         against Pyth's contract, which knows a feed only once an update of it was posted on this chain; a wrong
-    ///         id can only stop a creation or a fill that needs it. Anyone can execute it from LISTING_DELAY later, within PROPOSAL_WINDOW. Reverts
-    ///         `NoOracle` on a factory without one.
-    function proposePriceFeed(address token, IPythPrices.PriceFeed calldata feed) external;
-
-    /// @notice Owner or guardian. Cancels `token`'s pending price feed change.
-    function cancelPriceFeed(address token) external;
-
-    /// @notice Anyone. Executes `token`'s price feed change once its delay has passed and before it expires.
-    function executePriceFeed(address token) external;
 
     /// @notice Owner only. Proposes `newGuardian` (zero removes the role), executable after GUARDIAN_DELAY.
     function proposeGuardian(address newGuardian) external;

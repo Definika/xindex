@@ -10,13 +10,10 @@ import {IMintRequests} from "../src/interfaces/IMintRequests.sol";
 import {IIndexHub} from "../src/interfaces/IIndexHub.sol";
 import {IWeightedHub} from "../src/interfaces/IWeightedHub.sol";
 import {IWeightedIndexFactory} from "../src/interfaces/IWeightedIndexFactory.sol";
-import {IPythPrices} from "../src/interfaces/IPythPrices.sol";
 import {IRebalanceExecutor} from "../src/interfaces/IRebalanceExecutor.sol";
 import {IXindexErrors} from "../src/interfaces/IXindexErrors.sol";
 import {WeightedTest} from "./WeightedTest.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
-import {MockPyth} from "./mocks/MockPyth.sol";
-import {MockVault} from "./mocks/MockPricedTokens.sol";
 
 /// @notice Fills a rebalance honestly, and from inside the index's callback tries every other door of the protocol:
 ///         the factory's two calls that reach back into the index, and the request escrow, which calls no index
@@ -97,12 +94,9 @@ contract BatchCreator {
 /// @notice The hacks of 2016 to 2026, replayed against this build (`audits/internal/attack-replay.md`, ids `HK-…`).
 ///         Each test is one class of attack that took funds somewhere, aimed at the contract here that it would hit.
 ///         A class another suite already replays is named in the record with that suite's test, not repeated here.
-/// @dev The factory has its oracle, so both of a fill's checks are live, as on a mainnet.
+/// @dev Every rebalance starts with the owner's or guardian's quote, as on a mainnet, so both of a fill's checks are live.
 contract AttacksTest is WeightedTest {
     uint256 constant SHARES = 100e18;
-    bytes32 constant ETH_FEED = keccak256("ETH/USD");
-    bytes32 constant BTC_FEED = keccak256("BTC/USD");
-    bytes32 constant USD_FEED = keccak256("USD/USD");
 
     /// @dev The selectors of errors declared in OpenZeppelin's contracts, by their signatures.
     bytes4 constant REENTERED = bytes4(keccak256("ReentrancyGuardReentrantCall()"));
@@ -121,8 +115,6 @@ contract AttacksTest is WeightedTest {
         bytes4 refusal;
     }
 
-    MockPyth pyth;
-    IPythPrices prices;
     WeightedMath math;
     WeightedHub index;
     MintRequests requests;
@@ -132,9 +124,7 @@ contract AttacksTest is WeightedTest {
 
     function setUp() public {
         vm.warp(1_800_000_000);
-        pyth = new MockPyth();
-        factory = new WeightedIndexFactory(owner, guardian, address(pyth), address(new WeightedMath()), address(0));
-        prices = IPythPrices(factory.PRICES());
+        factory = new WeightedIndexFactory(owner, guardian, address(new WeightedMath()));
         _approveCreator(creator);
         eth = new MockERC20("Ether", "ETH", 18);
         btc = new MockERC20("Bitcoin", "BTC", 8);
@@ -142,10 +132,6 @@ contract AttacksTest is WeightedTest {
         usdc = new MockERC20("USD Coin", "USDC", 6);
         usdt = new MockERC20("Tether", "USDT", 6);
         _listAll();
-        _post(ETH_PRICE, BTC_PRICE, USD_PRICE);
-        _setFeed(address(eth), ETH_FEED, IPythPrices.FeedKind.Token);
-        _setFeed(address(btc), BTC_FEED, IPythPrices.FeedKind.Token);
-        _setFeed(address(usd), USD_FEED, IPythPrices.FeedKind.Token);
         index = _create(_defaultSpecs());
         math = WeightedMath(index.MATH());
         _issue(index, alice, SHARES);
@@ -156,25 +142,10 @@ contract AttacksTest is WeightedTest {
     // Helpers
     // ---------------------------------------------------------------------
 
-    /// @dev Sets `token`'s feed through the factory's timelock.
-    function _setFeed(address token, bytes32 id, IPythPrices.FeedKind kind) internal {
-        vm.prank(owner);
-        factory.proposePriceFeed(token, IPythPrices.PriceFeed({id: id, kind: kind}));
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executePriceFeed(token);
-    }
-
-    /// @dev Posts the three default coins' prices, in dollars per whole token, as fresh at every block.
-    function _post(uint256 ethDollars, uint256 btcDollars, uint256 usdDollars) internal {
-        pyth.setLivePrice(ETH_FEED, int64(int256(ethDollars * 1e8)), 0, -8);
-        pyth.setLivePrice(BTC_FEED, int64(int256(btcDollars * 1e8)), 0, -8);
-        pyth.setLivePrice(USD_FEED, int64(int256(usdDollars * 1e8)), 0, -8);
-    }
-
-    /// @dev Starts a rebalance of `target` as soon as anyone may and moves `into` seconds into its auction.
+    /// @dev Starts a rebalance of `target` as soon as the owner may and moves `into` seconds into its auction.
     function _open(WeightedHub target, uint256 into) internal {
         vm.warp(target.earliestRebalance());
-        target.startRebalance(0);
+        _startRebalance(target, 0);
         (uint256 eta,) = target.pendingRebalance();
         vm.warp(eta + into);
     }
@@ -329,9 +300,7 @@ contract AttacksTest is WeightedTest {
             assertEq(_occurrences(callers[i], "safeTransferFrom("), 2);
             assertEq(_occurrences(callers[i], "safeTransferFrom(msg.sender,"), 2);
         }
-        string[4] memory none = [
-            "src/WeightedIndexFactory.sol", "src/WeightedMath.sol", "src/PythPrices.sol", "src/UniversalRouterSwaps.sol"
-        ];
+        string[3] memory none = ["src/WeightedIndexFactory.sol", "src/WeightedMath.sol", "src/UniversalRouterSwaps.sol"];
         for (uint256 i = 0; i < none.length; ++i) {
             assertEq(_occurrences(none[i], "ransferFrom("), 0);
         }
@@ -377,7 +346,6 @@ contract AttacksTest is WeightedTest {
         factory.pauseMinting(address(0));
         factory.proposeGuardian(thief);
         factory.proposeListing(address(planted));
-        factory.proposePriceFeed(address(eth), IPythPrices.PriceFeed(keccak256("PLANTED"), IPythPrices.FeedKind.Token));
         factory.transferOwnership(thief);
         vm.stopPrank();
         vm.prank(thief);
@@ -393,7 +361,6 @@ contract AttacksTest is WeightedTest {
         vm.warp(block.timestamp + factory.GUARDIAN_DELAY());
         factory.executeGuardianChange();
         factory.executeListing(address(planted));
-        factory.executePriceFeed(address(eth));
         factory.executeWeights(address(index));
         assertEq(factory.owner(), thief);
         assertEq(factory.guardian(), thief);
@@ -417,26 +384,24 @@ contract AttacksTest is WeightedTest {
     }
 
     /// @dev The worst the three keys do together, shown rather than left to a reader: seven days after a public change
-    ///      of weights, with a feed the thief planted, the thief fills its own auction at the last second and takes a
-    ///      fifth of two legs for next to nothing. A fifth is the cap: one unit more is refused on units alone, which
+    ///      of weights, the thief starts the auction with the owner's key, posting a quote that refuses next to
+    ///      nothing, fills it at the last second and takes a fifth of two legs for next to nothing. A fifth is the cap: one unit more is refused on units alone, which
     ///      no key and no price can widen. The holder who left during the notice lost nothing (the test above).
     function test_HK04_theWorstEveryKeyTogetherTakesIsAFifthOfALegAfterAWeeksNotice() public {
         address thief = makeAddr("thief");
         RaidingExecutor raider = new RaidingExecutor(factory, requests);
-        bytes32 plantedFeed = keccak256("PLANTED");
-        vm.startPrank(creator);
+        vm.prank(creator);
+        factory.transferCreator(address(index), thief);
+        vm.startPrank(thief);
+        factory.acceptCreator(address(index));
         factory.proposeWeights(address(index), _three(9998, 1, 1));
         vm.stopPrank();
-        vm.prank(owner);
-        factory.proposePriceFeed(address(eth), IPythPrices.PriceFeed(plantedFeed, IPythPrices.FeedKind.Token));
         vm.warp(block.timestamp + factory.WEIGHTS_DELAY());
         factory.executeWeights(address(index));
-        factory.executePriceFeed(address(eth));
-        // The planted feed calls one ETH twenty billion dollars, so a sliver of it outweighs what the fill takes.
-        pyth.setLivePrice(plantedFeed, 2e18, 0, -8);
 
-        vm.prank(thief);
-        index.startRebalance(0);
+        // The owner's stolen key posts a quote of one unit of account per raw unit of every coin, with a tolerance of
+        // all but a 1e18th: a sliver of ETH then outweighs what the fill takes.
+        _startRebalanceAs(owner, index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION());
         uint256[] memory units = index.recordedUnits();
@@ -467,11 +432,10 @@ contract AttacksTest is WeightedTest {
     ///      self-destruct, no low-level call, no `tx.origin` and no signature recovery of its own. An index is 45
     ///      bytes that forward to one implementation, whose address is part of those bytes.
     function test_HK04_noContractCanBeUpgradedOrAimed() public view {
-        string[8] memory sources = [
+        string[7] memory sources = [
             "src/WeightedHub.sol",
             "src/WeightedIndexFactory.sol",
             "src/WeightedMath.sol",
-            "src/PythPrices.sol",
             "src/IndexZap.sol",
             "src/BasketBuilder.sol",
             "src/MintRequests.sol",
@@ -614,7 +578,6 @@ contract AttacksTest is WeightedTest {
         vm.stopPrank();
         raider.aim(mintRequest, redeemRequest);
 
-        _post(2600, BTC_PRICE, USD_PRICE);
         _open(index, 0);
         uint256[] memory fair = _onWeights(index, _market(2600, BTC_PRICE, USD_PRICE));
         _warpToFirstFill(index, fair);
@@ -767,10 +730,9 @@ contract AttacksTest is WeightedTest {
     function _factoryDoors() internal view returns (Door[] memory doors) {
         address target = address(index);
         IWeightedIndexFactory.ComponentSpec[] memory specs = _defaultSpecs();
-        IPythPrices.PriceFeed memory feed = IPythPrices.PriceFeed(ETH_FEED, IPythPrices.FeedKind.Token);
         bytes4 unauthorized = IXindexErrors.Unauthorized.selector;
         bytes4 notApproved = IWeightedIndexFactory.CreatorNotApproved.selector;
-        doors = new Door[](25);
+        doors = new Door[](22);
         doors[0] = Door(abi.encodeCall(factory.setApprovedCreator, (stranger, true)), NOT_OWNER);
         doors[1] = Door(abi.encodeCall(factory.transferCreator, (target, stranger)), unauthorized);
         doors[2] = Door(abi.encodeCall(factory.acceptCreator, (target)), unauthorized);
@@ -793,20 +755,15 @@ contract AttacksTest is WeightedTest {
         doors[15] = Door(abi.encodeCall(factory.cancelWeights, (target)), unauthorized);
         doors[16] =
             Door(abi.encodeCall(factory.executeWeights, (target)), IWeightedIndexFactory.NoPendingWeights.selector);
-        doors[17] = Door(abi.encodeCall(factory.proposePriceFeed, (address(eth), feed)), NOT_OWNER);
-        doors[18] = Door(abi.encodeCall(factory.cancelPriceFeed, (address(eth))), unauthorized);
-        doors[19] = Door(
-            abi.encodeCall(factory.executePriceFeed, (address(eth))), IWeightedIndexFactory.NoPendingPriceFeed.selector
-        );
-        doors[20] = Door(abi.encodeCall(factory.proposeGuardian, (stranger)), NOT_OWNER);
-        doors[21] = Door(
+        doors[17] = Door(abi.encodeCall(factory.proposeGuardian, (stranger)), NOT_OWNER);
+        doors[18] = Door(
             abi.encodeCall(factory.cancelGuardianChange, ()), IWeightedIndexFactory.NoPendingGuardianChange.selector
         );
-        doors[22] = Door(
+        doors[19] = Door(
             abi.encodeCall(factory.executeGuardianChange, ()), IWeightedIndexFactory.NoPendingGuardianChange.selector
         );
-        doors[23] = Door(abi.encodeCall(factory.transferOwnership, (stranger)), NOT_OWNER);
-        doors[24] = Door(abi.encodeCall(factory.acceptOwnership, ()), NOT_OWNER);
+        doors[20] = Door(abi.encodeCall(factory.transferOwnership, (stranger)), NOT_OWNER);
+        doors[21] = Door(abi.encodeCall(factory.acceptOwnership, ()), NOT_OWNER);
     }
 
     /// @dev Every state-changing function of an index but the two anyone may call for itself, as a stranger with no
@@ -817,7 +774,7 @@ contract AttacksTest is WeightedTest {
         IWeightedHub.ComponentInit[] memory inits = new IWeightedHub.ComponentInit[](0);
         IWeightedHub.FirstIssue memory first = IWeightedHub.FirstIssue(alice, 1e18, stranger);
         bytes4 nothingPending = IWeightedHub.NoPendingRebalance.selector;
-        doors = new Door[](17);
+        doors = new Door[](16);
         doors[0] = Door(abi.encodeCall(index.initialize, ("Mine", "MINE", inits, index.config(), first)), INITIALIZED);
         doors[1] = Door(abi.encodeWithSignature("issue(uint256,address)", 1e18, stranger), NO_ALLOWANCE);
         doors[2] =
@@ -831,21 +788,17 @@ contract AttacksTest is WeightedTest {
             abi.encodeWithSignature("claim(address,address,uint256)", eth, stranger, 1),
             IWeightedHub.ClaimTooLarge.selector
         );
-        doors[7] = Door(abi.encodeWithSignature("startRebalance(uint256)", 0), IWeightedHub.RebalanceTooSoon.selector);
-        doors[8] = Door(
-            abi.encodeWithSignature("startRebalance(uint256,uint256[],uint256)", 0, units, 0),
-            IXindexErrors.Unauthorized.selector
-        );
-        doors[9] = Door(abi.encodeWithSignature("cancelRebalance()"), nothingPending);
-        doors[10] = Door(abi.encodeWithSignature("cancelRebalance(uint256)", 0), nothingPending);
-        doors[11] = Door(abi.encodeWithSignature("executeRebalance(uint256[],bytes)", units, ""), nothingPending);
-        doors[12] = Door(
+        doors[7] = Door(abi.encodeCall(index.startRebalance, (0, units, 0)), IXindexErrors.Unauthorized.selector);
+        doors[8] = Door(abi.encodeWithSignature("cancelRebalance()"), nothingPending);
+        doors[9] = Door(abi.encodeWithSignature("cancelRebalance(uint256)", 0), nothingPending);
+        doors[10] = Door(abi.encodeWithSignature("executeRebalance(uint256[],bytes)", units, ""), nothingPending);
+        doors[11] = Door(
             abi.encodeWithSignature("executeRebalance(uint256[],bytes,uint256[])", units, "", none), nothingPending
         );
-        doors[13] = Door(abi.encodeCall(index.setWeights, (_three(9998, 1, 1))), IWeightedHub.NotFactory.selector);
-        doors[14] = Door(abi.encodeCall(index.transfer, (stranger, 1)), NO_BALANCE);
-        doors[15] = Door(abi.encodeCall(index.transferFrom, (alice, stranger, 1)), NO_ALLOWANCE);
-        doors[16] = Door(
+        doors[12] = Door(abi.encodeCall(index.setWeights, (_three(9998, 1, 1))), IWeightedHub.NotFactory.selector);
+        doors[13] = Door(abi.encodeCall(index.transfer, (stranger, 1)), NO_BALANCE);
+        doors[14] = Door(abi.encodeCall(index.transferFrom, (alice, stranger, 1)), NO_ALLOWANCE);
+        doors[15] = Door(
             abi.encodeCall(index.permit, (alice, stranger, 1e18, type(uint256).max, 0, bytes32(0), bytes32(0))),
             BAD_SIGNATURE
         );
@@ -903,14 +856,13 @@ contract AttacksTest is WeightedTest {
     /// @dev A contract that reads its own ether balance can be moved by ether it never asked for, which a
     ///      self-destructing contract can push into any address. Here the only ether in the protocol is a creation's
     ///      fee, and it is the call's own value that is checked and forwarded, never a balance: ether forced into the
-    ///      factory, an index, the price reader or the request escrow changes nothing, and stays where it fell.
+    ///      factory, an index or the request escrow changes nothing, and stays where it fell.
     function test_HK14_etherForcedIntoAContractChangesNothing() public {
         address payable recipient = payable(makeAddr("platform"));
         vm.prank(owner);
         factory.setFeePolicy(0, 0, 0, recipient, 1 ether);
         vm.deal(address(factory), 5 ether);
         vm.deal(address(index), 5 ether);
-        vm.deal(address(prices), 5 ether);
         vm.deal(address(requests), 5 ether);
 
         vm.expectRevert(abi.encodeWithSelector(IWeightedIndexFactory.WrongCreationFee.selector, 0, 1 ether));
@@ -929,49 +881,6 @@ contract AttacksTest is WeightedTest {
         index.redeem(SHARES, alice);
         assertEq(eth.balanceOf(alice), quote[0]);
         assertEq(address(index).balance, 5 ether);
-    }
-
-    // ---------------------------------------------------------------------
-    // HK-15: a vault's rate raised by a donation (the ERC-4626 class, 2023 to 2025)
-    // ---------------------------------------------------------------------
-
-    /// @dev Protocols that priced a vault token by its rate were drained by raising the rate with a donation. A
-    ///      wrapped stock is a vault, and Pyth's check values it at its rate, read at the fill. An attacker multiplies
-    ///      the rate a thousand times and names a fill that takes a fifth of the other leg for a sliver of the vault:
-    ///      by Pyth's measure the sliver is worth more than what leaves, so that check passes. The fill is refused all
-    ///      the same, on units alone, where no rate is read. A raised rate can only loosen Pyth's check toward the
-    ///      bar's; it never loosens the bar.
-    function test_HK15_aVaultRateRaisedByADonationPassesNoFillTheUnitsRefuse() public {
-        MockERC20 share = new MockERC20("Share", "SHR", 18);
-        MockVault vault = new MockVault(share);
-        _list(address(vault));
-        bytes32 shareFeed = keccak256("SHR/USD");
-        pyth.setLivePrice(shareFeed, 100e8, 0, -8);
-        _setFeed(address(vault), shareFeed, IPythPrices.FeedKind.Vault);
-        IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](2);
-        specs[0] = _spec(address(eth), 5000, ETH_UNITS);
-        specs[1] = _spec(address(vault), 5000, 0.5e18);
-        vault.mint(address(this), 1e18);
-        WeightedHub wrapped = _create(specs);
-        _issue(wrapped, alice, SHARES);
-
-        share.mint(address(vault), vault.totalAssets() * 1000);
-        _open(wrapped, wrapped.AUCTION_DURATION());
-        uint256[] memory units = wrapped.recordedUnits();
-        uint256[] memory greedy = new uint256[](2);
-        greedy[0] = units[0] * 4 / 5;
-        greedy[1] = units[1] + units[1] / 4000;
-
-        // Pyth's check alone, at the rate the donation left: it passes.
-        address[] memory tokens = wrapped.componentTokens();
-        uint256[] memory values = prices.legValues(tokens, units, greedy);
-        math.oracleCheck(units, greedy, values, wrapped.AUCTION_DURATION());
-
-        vm.expectPartialRevert(IWeightedHub.GainBelowBar.selector);
-        wrapped.previewRebalance(greedy);
-        RaidingExecutor raider = new RaidingExecutor(factory, requests);
-        vm.expectPartialRevert(IWeightedHub.GainBelowBar.selector);
-        raider.execute(wrapped, greedy);
     }
 
     // ---------------------------------------------------------------------

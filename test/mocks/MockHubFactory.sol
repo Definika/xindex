@@ -16,7 +16,7 @@ contract MockHubFactory {
     address public platform;
 
     constructor() {
-        IMPLEMENTATION = new WeightedHub(address(new WeightedMath()), address(0));
+        IMPLEMENTATION = new WeightedHub(address(new WeightedMath()));
     }
 
     function create(IWeightedHub.ComponentInit[] memory inits, IWeightedHub.Config memory cfg)

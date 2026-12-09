@@ -17,7 +17,8 @@ where it was made.
 | A second deployment | Since 2026-11-13 the same contracts are deployable on BNB Chain as on Ethereum, each chain holding its own tokens in kind and sharing nothing with the other. The BNB Chain deployment of 2026-10-07, deleted on 2026-10-13, restored without Pyth. | [`docs/design/bnb-chain.md`](docs/design/bnb-chain.md) |
 | A third deployment | Since 2026-11-21 the same contracts are deployable on Base: sixteen coins, thirteen of them copies Base's own bridge mints of coins on Ethereum's list. It reverses "no Base deployment for now" of 2026-10-18. | [`docs/design/base.md`](docs/design/base.md) |
 | Oracle-free rebalance | Since 2026-11-10 no contract reads a price: an executor names the units a rebalance settles at, and the index accepts them when a weighted gain in units clears a bar that falls with time. Pyth left the protocol, and came back on 2026-11-22 only as a check that can refuse a fill (the row below). The units' rule is still the current design's. | [`docs/design/rebalance.md`](docs/design/rebalance.md), [`audits/retired/oracle.md`](audits/retired/oracle.md) |
-| Pyth's check, creation on the weights, changeable weights | Since 2026-11-22 a fill the units accept must also hold at Pyth's prices, a check that can only refuse; since 2026-11-23 an index is created within 5% of its weights at those prices, its creator can change the weights behind 7 days of notice, creating an index can issue its first shares in the same call (`createAndIssue`), and the owner or guardian may restart a rebalance a week after any fill. No mint, redeem or claim reads a price. The current design. | [`docs/design/pyth-check.md`](docs/design/pyth-check.md), [`docs/design/changeable-weights.md`](docs/design/changeable-weights.md) |
+| Pyth's check, creation on the weights, changeable weights | Since 2026-11-22 a fill the units accept must also hold at Pyth's prices, a check that can only refuse; since 2026-11-23 an index is created within 5% of its weights at those prices, its creator can change the weights behind 7 days of notice, creating an index can issue its first shares in the same call (`createAndIssue`), and the owner or guardian may restart a rebalance a week after any fill. No mint, redeem or claim reads a price. Pyth left the contracts on 2026-12-09; the weights and `createAndIssue` stay. | [`docs/design/pyth-check.md`](docs/design/pyth-check.md), [`docs/design/changeable-weights.md`](docs/design/changeable-weights.md) |
+| Quoted rebalance | Since 2026-12-09 only the owner or guardian starts a rebalance, and every start posts their prices: a fill must clear the bar and, at those prices, bring in at least `1 − tolerance` of what it takes out, a check that can only refuse. No contract reads a price again, and Pyth's check and the creation on the weights of the row above are retired; the changeable weights and `createAndIssue` stay. The current design. | [`audits/retired/quoted-rebalance.md`](audits/retired/quoted-rebalance.md), [`docs/design/rebalance.md`](docs/design/rebalance.md) |
 
 `WeightedHub` keeps v4's in-kind issue, redeem, claims and backing check; the zap and `MintRequests` carried over
 unchanged. Each retirement record lists the review findings that went with the retired code and where the rest are
@@ -916,7 +917,50 @@ rebalance it replaced, and the later ones what was built on it and found in it.
   - Not done: Ethereum's and BNB Chain's fork suites on this change, which touches neither book; the stocks' roles
     read from the chain; the app's list of Base's coins.
 
+- **The quoted rebalance** (2026-12-09, the owner's call, under "Product decisions";
+  `audits/retired/quoted-rebalance.md`, `docs/design/rebalance.md`, section 10). It retires Pyth's check of 2026-11-22
+  and the creation on the weights of 2026-11-23:
+  - Only the factory's owner or guardian starts a rebalance, and every start posts their quote:
+    `startRebalance(keepMask, prices, tolerance)` reverts `Unauthorized` for anyone else, and the plain
+    `startRebalance(keepMask)` is gone. A fill and the preview must clear the bar and, at the quote's prices, bring in
+    at least `1 − tolerance` of what they take out (`BelowQuote`). The prices are fixed at the start, so an accepted
+    fill can cost the tolerance plus the market's move since (CA-M5).
+  - No contract reads a price. `src/PythPrices.sol`, `IPythPrices`, `IPythReader`, `IMultiplierToken`,
+    `ISyntheticSharesOracle`, `abi/PythPrices.json` and `script/PriceFeeds.sol` are deleted, and with them
+    `WeightedMath.oracleCheck`, `oracleToleranceAt`, `MAX_ORACLE_TOLERANCE` and the hub's `_checkValues`. The factory
+    is `WeightedIndexFactory(owner, guardian, math)` and the hub `new WeightedHub(math)`.
+  - No check of a creation's weights (`OffWeights`, `MAX_WEIGHT_DEVIATION`), and changes of weights on every factory
+    (`NoOracle` gone).
+  - The clock: an index waits its own interval before its first rebalance, and every fill, with a keep mask or
+    without, under any quote, restarts `MIN_REBALANCE_INTERVAL` (RW-3 closed). `restartAllowedAt`,
+    `_permissionlessAt`, `_restartsEarly` and `_maskedFill` are gone, and after a cancel or an expiry the roles start
+    again at once. The rebalance has six states where it had eight (`docs/design/rebalance-state-machine.md`).
+  - The keeper sends no start. It fills the roles' auctions under their quote, and simulates an auction not open yet
+    under a quote that refuses next to nothing (`M.anyQuoteState`) to put its needs on the restock's board ahead of
+    it. `KeeperExecutor.fill` is no longer payable and posts no Pyth update (`IPyth`, `WrongPythFee` and `NoOracle`
+    gone), and `bot/pyth.mjs` is deleted. Its own prices still come from Hermes, confirmed by Pyth's contract.
+  - Tests: the quote's suite on every start (`test/WeightedHub.quote.t.sol`), the six states
+    (`test/WeightedHub.states.t.sol`), `test_noContractNamesPyth`; HK-15 and HK-25 retired, and R15, VR-04, XA-02,
+    XA-16, R16, XS-3, RW-3, RZ-32, A7-13 and XS-8 re-targeted, as the record lists. The exact model's oracle vectors
+    went with the check. Mutants QR1 to QR4 added; M7, M8, Q1, Q2 and CH4 rewritten.
+  - The factory's and the math's release hashes move; the zap's, the builder's and `MintRequests'` do not.
+  - Not done: the keeper's end-to-end test on this change, converted and not run; the owner's and guardian's tooling
+    and runbook for pricing a quote; a Sepolia deployment; the app; the external audit.
+
 ## Product decisions, as they were made
+
+**The quoted rebalance** (the owner's call of 2026-12-09: "lets build it that way than", after asking how Reserve
+and other index protocols price a rebalance without a feed for every asset, and whether index creators would then hold
+power over other minters). Every rebalance start is the owner's or the guardian's and posts their prices; a fill must
+clear the bar and, at those prices, bring in at least `1 − tolerance` of what it takes out. No contract reads a price,
+and Pyth leaves `src/`. It reverses "A price that can only refuse, and an index created on its weights" below, and, in
+part, the oracle-free rebalance of 2026-11-10: a stranger no longer opens an auction. Why: Pyth's feeds cover a part
+of the lists (265 of Base's 478 stocks), serve stocks in US hours only, and need a paid Hermes plan for every fill;
+Reserve's Index DTFs price a rebalance the same way. Said with it: the roles' Safes sign prices for each rebalance of
+each index, weekly to quarterly; an index whose roles sign nothing does not rebalance, though no funds are at risk and
+holders mint and exit throughout; a quote is fixed at its start, so its tolerance must cover six hours of market, and
+an accepted fill can cost the tolerance plus the market's move since the start (CA-M5); creators gain no power, since
+prices come from the owner and guardian alone.
 
 **Every stock of Base's list** (the owner's call of 2026-12-09: "https://www.base.org/assets here is whole list of
 base stocks. add all of them", then, told the page shows ten, "are you kidding? there are more than hundred

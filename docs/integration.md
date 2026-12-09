@@ -8,7 +8,7 @@ How each flow works, and what an app needs to get right when it builds on the co
 whether one may, and either creation from any other reverts `CreatorNotApproved(account)`. A partner asks the team,
 which approves its wallet or creates the index and hands on its creator role. The creator picks whitelisted tokens,
 a weight for each in basis points summing to 10,000, and how much to buy. The app turns each weight into units at
-Pyth's prices, `units_i = w_i / 10,000 × value / price_i` in the token's raw units, with `value` what one index token
+its own prices, `units_i = w_i / 10,000 × value / price_i` in the token's raw units, with `value` what one index token
 is to be worth at the start. Then, in order:
 
 1. `predictIndexAddress(creator, name, symbol, components, params)` gives the address the index will have.
@@ -16,30 +16,22 @@ is to be worth at the start. Then, in order:
    the shares bought plus the index's fee, rounded up, `ceil(gross × units / 1e18)` with
    `gross = ceil(shares × 10,000 / (10,000 − fee))`. Only this factory can deploy at that address, and only for
    that creator, so nobody else can spend the approval.
-3. Pyth's update for the components' feeds (`priceFeedOf(token)`) is posted to Pyth's contract, since the creation
-   reads prices of the last minute (`MAX_CREATION_PRICE_AGE`; a fill reads those of the last fifteen seconds).
-4. `createAndIssue(name, symbol, components, params, shares, to)` creates the index and issues `shares` to `to`,
+3. `createAndIssue(name, symbol, components, params, shares, to)` creates the index and issues `shares` to `to`,
    pulling the basket from the creator. It is an issue like any other: the index's fee is charged, a gated index
    issues only to its creator, and a component that arrives short, or that the index could not send out again,
    reverts the whole creation, so no index is left that its creator could not back.
 
-On a factory with an oracle, which every mainnet factory is, the creation reverts `OffWeights(token, weight,
-valueShare)` unless each component's share of the index's value at Pyth's prices lies within
-`MAX_WEIGHT_DEVIATION`, 5%, of its weight, relative to the weight: an index starts on its weights. A component
-without a feed, or whose price is stale or unusable, reverts the creation (`NoPriceFeed`, `StalePrice`,
-`UnusablePrice`), and so does an Ondo token whose sValue is unsettled or that Ondo's oracle on the chain does not hold
-(`SValueUnavailable`: on Ethereum, 336 of the 344 share-priced tokens when last read): the app reads
-`assetData(token)` on Ondo's
-`SyntheticSharesOracle` (`IPythPrices.SHARES_ORACLE()`) before it offers such an index, and values the token at its
-share's price times the sValue there. Creating and issuing in one call costs about what the two cost apart, some 110,000 gas a component
+No contract checks a creation's units against its weights: none reads a price. The app names units on the weights,
+at its own prices, an Ondo token's at its share's price times the sValue Ondo's `SyntheticSharesOracle` holds for it
+and a Coinbase stock's times its `multiplier()`, and shows every index's coins against its weights. Creating and issuing in one call costs about what the two cost apart, some 110,000 gas a component
 on plain tokens, so it fits one transaction up to about 125 components; a wider index is created with
 `createIndex(name, symbol, components, params)`, under the same checks and with no shares, and issued afterwards.
-Paying in USDC or USDT is the app's to compose: swap into the creator's wallet, then the four steps above.
+Paying in USDC or USDT is the app's to compose: swap into the creator's wallet, then the three steps above.
 
 The weights are the creator's to change afterwards, the components are not: `proposeWeights(index, weights)` starts
 7 days of notice (`WEIGHTS_DELAY`), after which anyone applies them with `executeWeights` within `PROPOSAL_WINDOW`;
 the creator, the owner or the guardian cancels with `cancelWeights`. Nothing moves at the change: the next rebalance
-moves the units toward the new weights, under the bar, the caps and Pyth's check. An app shows a pending change
+moves the units toward the new weights, under the bar, the caps and the roles' quote. An app shows a pending change
 (`weightsEta`) to every holder, who can leave before it applies.
 
 Every unit has to lie in `[MIN_RAW_UNITS, maxUnitsOf(token)]` or the call reverts `UnitsOutOfRange(token, units)`;
@@ -82,41 +74,30 @@ non-zero overall `minAmountOut`, passes `rebalanceNonce()`, and calls `burnToTok
 `burnToTokenWithPermit`.
 
 **Rebalance.**
-1. Once the index's interval has passed since its creation or last rebalance (`earliestRebalance()`; a week after a
-   guardian's keep-mask fill, XS-3), anyone calls `startRebalance(0)`. It is a plain call: it takes no ether and no
-   data and reads no price. It calls no component and only sets the auction's start, `eta`, 2 hours ahead. The owner
-   or guardian may start with a quote instead, `startRebalance(keepMask, prices, tolerance)` (see "Start with a
-   quote" below). The owner or guardian may also start before the index's interval has passed, once a fill has
-   settled and `MIN_REBALANCE_INTERVAL`, a week, has passed since it: a fill restarts the whole interval however
-   little it traded, and this is how an index a sliver closed is reopened (RW-3). Before an index's first fill they
-   wait out its interval as anyone does. `canStartRebalance()`
-   answers for a stranger; a start too soon reverts `RebalanceTooSoon(earliest)` with the caller's own earliest.
+1. Only the factory's owner or guardian starts a rebalance, with a quote: `startRebalance(keepMask, prices,
+   tolerance)` (see "The quote" below), a plain call a Safe sends; any other caller, an index's creator included, gets
+   `Unauthorized`. It calls no component and only sets the auction's start, `eta`, 2 hours ahead, and records the
+   quote. An index's own interval holds its first rebalance alone: once that has passed since its creation, and a week
+   (`MIN_REBALANCE_INTERVAL`) after every fill, whatever its mask or quote (XS-3, RW-3), the roles may start
+   (`earliestRebalance()`). `canStartRebalance()` answers whether they may now; a start too soon reverts
+   `RebalanceTooSoon(earliest)`.
 2. For 2 hours nothing changes. The units a fill settles at are named at the fill, so the notice is for executors to
    ready their stock, routes and prices, not a window holders need. Issue and redeem stay open throughout.
 3. A 4-hour auction follows. Its bar, `currentBar()`, starts at a half (`BAR_MAX`), halves every 12 minutes
    (`BAR_HALF_LIFE`) along a straight line, rounds up, and ends at 476,837,158,204 in 1e18ths at the auction's last
    second. An executor contract calls `executeRebalance(newUnits, data)`, naming the recorded units every component
    is to have, in component order; `recordedUnits()` returns the current ones, and a component the executor leaves
-   alone gets its current units. The hub judges them on units first, and on a factory with an oracle then checks
-   them against Pyth's prices. It accepts the units when these hold:
+   alone gets its current units. The hub judges them on units first, and then against the quote. It accepts the
+   units when these hold:
    - every component keeps at least four fifths of its own units, rounded up, and at most twice them, and a kept
      component exactly its units, or the call reverts `LegOutOfBounds(index, units, lowest, highest)`;
    - the weighted gain `⌊Σ w_i · L(x_i) / 10,000⌋` is at least the bar, or the call reverts `GainBelowBar(gain,
      bar)`, with `x_i` the component's relative change in units and `L(x) = x − x²/2 + x³/3 − 3x⁴/10`, both rounded
      down;
-   - when the proposal's start posted a quote, the fill brings in, at the quote's prices, at least `1 − tolerance` of
-     the value it takes out: `Σ p_i · (v_i − u_i)` over the components that grow is at least `⌈Σ p_i · (u_i − v_i)
-     over those that shrink · (1e18 − tolerance) / 1e18⌉`, or the call reverts `BelowQuote(valueIn, floor)`;
-   - on a factory with an oracle (`PRICES()` is not zero), the same inequality at Pyth's prices, with a tolerance
-     that rises in a straight line from nothing at the auction's first second to `MAX_ORACLE_TOLERANCE`, 2%, at its
-     last, or the call reverts `BelowOracleValue(valueIn, floor)`. Each component that moves is valued through the
-     factory's reader (`IPythPrices`, at `priceFeedOf(token)`): what leaves at Pyth's price plus its confidence,
-     what arrives at the price less it. The price must have been published within the last 15 seconds,
-     `MAX_PRICE_AGE` (`StalePrice`), so the executor posts Pyth's update to Pyth's contract in the same transaction, before it
-     fills, and so chooses, of the prices Pyth signed in those seconds and newer than the stored one, which one its
-     fill is checked against (HK-25); a component without a feed (`NoPriceFeed`), or with a price the reader cannot use (`UnusablePrice`),
-     or an Ondo token whose sValue is unsettled (`SValueUnavailable`), stops only a fill that moves it. This check can only refuse: a fill the units refuse is refused whatever the
-     prices say.
+   - the fill brings in, at the quote's prices, at least `1 − tolerance` of the value it takes out: `Σ p_i · (v_i −
+     u_i)` over the components that grow is at least `⌈Σ p_i · (u_i − v_i) over those that shrink · (1e18 −
+     tolerance) / 1e18⌉`, or the call reverts `BelowQuote(valueIn, floor)`. This check can only refuse: a fill the
+     units refuse is refused whatever the quote says.
 
    The executor receives what the shrinking components release and, inside its `onXindexRebalance` callback, must
    send back what the growing ones need; the fill stands only if every component then backs the new units, with the
@@ -131,14 +112,10 @@ non-zero overall `minAmountOut`, passes `rebalanceNonce()`, and calls `burnToTok
    filling earlier, which leaves more with the holders. A fair price therefore needs an executor bidding, the keeper in
    `keeper/` first. A lone executor that waits for the last second keeps the index's distance from its weights, out of
    the holders' value on units alone: 0.3 to 0.6% of an index in an ordinary week, 5.0% after one coin of two
-   doubled. Pyth's check caps that at the tolerance of what the executor trades, 2% at the last second and less
-   before it, and a quote posted with the start caps it at the quote's tolerance. On its weights an index has
-   nothing to take (see "Known limitations").
-6. If nobody fills, the auction expires. The owner or guardian can start a fresh one at once; anyone else can 2 hours
-   after the auction's last second.
-7. The owner or guardian can cancel a rebalance. Cancelling a live one makes others wait 2 hours from the cancel to
-   restart; cancelling one that already expired only clears it from the views, and the wait the expiry started stands
-   (VR-04).
+   doubled. The quote caps that at its tolerance of what the executor trades, counted at its prices, plus the
+   market's move since the start (CA-M5). On its weights an index has nothing to take (see "Known limitations").
+6. If nobody fills, the auction expires, and the owner or guardian can start a fresh one at once, with a new quote.
+7. The owner or guardian can cancel a rebalance, and either may start again in the same second.
 
 The fill can land in any block of the auction, and whoever holds shares in that block shares its outcome, so an
 executor watching the mempool can put its fill ahead of a public redeem or guardian cancel; the zap's `expectedNonce`
@@ -150,35 +127,35 @@ ordered.
 that component must keep its units exactly, and the settlement neither transfers it nor reads its balance, so the
 mask also routes around a component whose contract stops answering (DA-14, RT-01). At least two components must stay
 moving (`InvalidKeepMask`). The guardian is the guardian's Safe: `cancelRebalance(proposalId)` and
-`startRebalance(keepMask)` are plain calls on the index, which a Safe sends like any other transaction. The cancel
+`startRebalance(keepMask, prices, tolerance)` are plain calls on the index, which a Safe sends like any other
+transaction, in one batch. The cancel
 names the proposal its signers read and reverts `StaleProposal` if another has replaced it since; the plain
 `cancelRebalance()` cancels whichever is pending when it lands (CA-S02). An executor needs no mask to leave a
 component alone: it names that component's current units.
 
-**Start with a quote.** The owner or guardian may post a quote with a start: `startRebalance(keepMask, prices,
-tolerance)`, a plain call a Safe sends, under the same clock and keep-mask rules as `startRebalance(keepMask)`, which
-is unchanged; any other caller gets `Unauthorized`. `prices` has one entry per component, in component order
-(`LengthMismatch` otherwise): the price of one raw unit of the token in any one unit of account, from 1 to 2^128 − 1
-for a component the mask leaves moving. A kept component's entry is ignored and recorded as zero. `tolerance` is at
-1e18 = 100% and must be under 1e18. Anything else reverts `InvalidQuote`. The start emits `RebalanceQuoted(proposalId,
-prices, tolerance)`, and `rebalanceQuote()` returns the pending proposal's prices and tolerance, empty and zero when it
-has none.
+**The quote.** Every start posts one: `startRebalance(keepMask, prices, tolerance)`, the owner's or guardian's alone.
+`prices` has one entry per component, in component order (`LengthMismatch` otherwise): the price of one raw unit of
+the token in any one unit of account, from 1 to 2^128 − 1 for a component the mask leaves moving. A kept component's
+entry is ignored and recorded as zero. `tolerance` is at 1e18 = 100% and must be under 1e18. Anything else reverts
+`InvalidQuote`. The start emits `RebalanceQuoted(proposalId, prices, tolerance)`, and `rebalanceQuote()` returns the
+pending proposal's prices and tolerance, empty and zero when none is pending.
 
 - The index still reads no price of its own: no feed, no oracle, no pool. These prices are the caller's, fixed at
-  the start, and they only refuse.
+  the start, and they only refuse. The signers' tool builds them from market prices: an Ondo token's at its share's
+  price times the sValue Ondo's `SyntheticSharesOracle` holds for it, a Coinbase stock's at its share's price times
+  its `multiplier()`, each per raw unit at the token's decimals.
 - It can only tighten. A fill must clear the bar and hold the quote, so a quote that is wrong, stale or hostile can
-  stop its own proposal from filling, which a cancel already can, and can make no fill worse than a start without one
-  allows. A compromised owner or guardian gains nothing over funds from it. One thing it can do that a cancel
-  cannot: a quote that refuses every trade worth making still passes a fill that shrinks no leg, so the role that
-  posted it can settle a sliver and restart the index's whole interval, up to 91 days (RW-3, a known limitation).
-- What it buys: an executor alone at the auction's last second keeps at most `tolerance` of what it trades, where
-  without a quote it keeps the index's whole distance from its weights (0.48% of an index after one coin of four rose
-  a quarter, 5.0% after one coin of two doubled).
-- The quote belongs to its proposal alone: a later start without one is bound by the bar alone. A stranger's
-  `startRebalance(0)` carries none; the guardian then has the 2 hours of notice and the 4 of auction to cancel that
-  proposal and start one with a quote, in one Safe transaction.
+  stop its own proposal from filling, which a cancel already can, and can make no fill worse than the bar allows. A
+  compromised owner or guardian gains nothing over funds from it. One thing it can do that a cancel cannot: a quote
+  that refuses every trade worth making still passes a fill that shrinks no leg, so the role that posted it can
+  settle a sliver, which restarts `MIN_REBALANCE_INTERVAL`, a week (RW-3).
+- What it buys: an executor alone at the auction's last second keeps at most `tolerance` of what it trades, counted at
+  the quote's prices, where without a quote it would keep the index's whole distance from its weights (0.48% of an
+  index after one coin of four rose a quarter, 5.0% after one coin of two doubled).
+- It belongs to its proposal alone: a later start replaces it.
 - A quote is hours old by the time the auction ends, so its tolerance has to cover the market's move over about six
-  hours, or nothing fills and the proposal expires.
+  hours, or nothing fills and the proposal expires. A fill it accepts can cost the index the tolerance and that move
+  on top, never more than the bar allows (CA-M5).
 
 **Exit while a component is frozen.** If, say, WBTC is paused, `redeem` and the zap revert. The holder calls
 `redeemSkipping(shares, to, skipMask)` with the WBTC bit set: every other component arrives now and the WBTC amount is
@@ -236,14 +213,10 @@ escrow as it was taken: the stablecoin of a mint request, the shares of a redeem
   `canStartRebalance()` is true and the index has drifted. `previewRebalance` reverts outside an auction, so compute
   the drift off chain from `components()`, `componentWeights()` and the app's own prices: an index near its weights
   offers an executor nothing, and its auction expires unfilled or is filled at its last second with a gift.
-  `canStartRebalance()` answers the whole timing predicate: the interval has passed, no
-  auction is live (an auction nobody filled keeps its `eta` after `eta + AUCTION_DURATION`, so
-  `pendingRebalance().eta == 0` on its own is the wrong test), and the waits after a cancel and after an unfilled
-  auction are over. Those waits hold off everyone but the owner and guardian: `REBALANCE_DELAY` from the cancel of a
-  live auction, and `REBALANCE_DELAY` from an unfilled auction's last fillable second, so after an expiry the owner and
-  guardian have the start to themselves for `REBALANCE_DELAY` less one second (CR-I02). Read `canStartRebalance()` or
-  the `restartAllowedAt` that `RebalanceCancelled` carries rather than computing either wait; `restartAllowedAt()`
-  alone reflects cancels only (RT-08, RT-09).
+  `canStartRebalance()` answers whether the owner or guardian may start now: the index's interval has passed for
+  its first rebalance, or `MIN_REBALANCE_INTERVAL` since its last fill, and no auction is live (an auction nobody
+  filled keeps its `eta` after `eta + AUCTION_DURATION`, so `pendingRebalance().eta == 0` on its own is the wrong
+  test). Nothing holds the roles off after a cancel or an expiry, and nobody else ever starts.
 - **During a rebalance.** In the notice, show `pendingRebalance()`, which returns `(eta, keepMask)`. In the auction,
   show `currentBar()` (0 outside an auction). `previewRebalance(newUnits)` returns `(bar, gain, amountsOut, amountsIn)`
   for units the caller names, as a fill in this block would settle them, and reverts as the fill would: outside an
@@ -255,22 +228,21 @@ escrow as it was taken: the stablecoin of a mint request, the shares of a redeem
   does. While a rebalance is pending, warn before a mint that the new shares share the coming settlement's outcome;
   during the auction, also warn before a burn that the fill can be ordered ahead of it, and that a private relay is the
   protection (RT-02).
-- **A proposal may carry a quote.** An executor reads `rebalanceQuote()` before it names units: when it returns
-  prices, a fill must hold the quote as well as clear the bar, or it reverts `BelowQuote(valueIn, floor)`.
-  `previewRebalance` applies both checks. The prices are in one unit of account per raw unit, zero for a kept
-  component, and only their ratios matter; the tolerance is at 1e18 = 100%. A quote no honest fill can hold leaves
-  the proposal to expire. The keeper in `keeper/` reads the quote and names units that hold it.
+- **Every proposal carries a quote.** An executor reads `rebalanceQuote()` before it names units: a fill must hold
+  the quote as well as clear the bar, or it reverts `BelowQuote(valueIn, floor)`. `previewRebalance` applies both
+  checks. The prices are in one unit of account per raw unit, zero for a kept component, and only their ratios
+  matter; the tolerance is at 1e18 = 100%. A quote no honest fill can hold leaves the proposal to expire. The keeper
+  in `keeper/` reads the quote and names units that hold it.
 - **Rebalance events.** `RebalanceStarted(proposalId, id, caller, keepMask, eta)`, `RebalanceQuoted(proposalId, prices,
-  tolerance)` after it when the start posted a quote, `RebalanceCancelled(proposalId,
-  caller, restartAllowedAt)` and `Rebalanced(proposalId, id, executor, bar, gain, units, amountsOut, amountsIn)`,
+  tolerance)` after it, `RebalanceCancelled(proposalId, caller)` and `Rebalanced(proposalId, id, executor, bar, gain, units, amountsOut, amountsIn)`,
   whose `bar` and `gain` are at 1e18 = 100%, the gain at least the bar, and whose `units` are the recorded units the
   executor named. `proposalId` counts every
   attempt on the index, so cancelled, expired and settled attempts can be told apart; `id` is the `rebalanceNonce` a
   settlement takes. Nothing is emitted when an auction expires unfilled: the next `RebalanceStarted` is the first sign.
 - **Guardian duty.** Watch every pending rebalance: its keep mask (RT-07), and the components themselves. Fixed weights
   keep buying a coin its issuer mints without limit or whose bridge has failed, at most doubling its units per fill,
-  until a rebalance keeps it; `cancelRebalance` and a start with a keep mask are the check. Start due rebalances with a
-  quote, and replace a stranger's plain start, one whose `rebalanceQuote()` is empty, within its six hours. No contract
+  until a rebalance keeps it; `cancelRebalance` and a start with a keep mask are the check. Start each index's due
+  rebalances, each with a quote: nobody else can, so an index the roles do not start does not rebalance. No contract
   checks what a coin is worth, and a listing carries no price id: the guardian's `cancelListing` during a listing's 2
   days is the check on the token itself.
 - **Zap calls take a params struct.** `MintParams {index, expectedNonce, tokenIn, maxAmountIn, shares, legs, to,

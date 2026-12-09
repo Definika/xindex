@@ -2,42 +2,30 @@
 
 What the contracts do not protect against, and what an app built on them has to show its users.
 
-- **A lone executor keeps the index's distance from its weights.** That is the bound on units alone, and Pyth's
-  check narrows it: on a factory with an oracle, which every mainnet factory is, a fill must bring in, at Pyth's
-  prices of the last fifteen seconds, at least what it takes less a tolerance that rises from nothing to 2% over the
-  auction, so an executor bidding alone keeps at most 2% of what it trades, and an earlier fill keeps less. The
-  executor chooses the price that 2% is counted at: it posts Pyth's update itself, so of the prices Pyth signed in
-  the last fifteen seconds (`MAX_PRICE_AGE`), and newer than the one Pyth's contract stores, it posts the one that
-  suits it, and can keep the 2% plus the most a coin moved within those seconds, as long as the units clear the bar
-  (HK-25). Pyth's
-  check can only refuse. If Pyth is stale or missing, no fill that moves the affected coins lands until it is back;
-  if it is wrong or hostile, a fill is bounded by the units alone, as on a factory without an oracle, and the rest
-  of this entry is that bound. The executor names
-  the units a rebalance settles at, and the index accepts them when their weighted gain clears a bar that falls
-  through the auction. Executors compete by filling earlier, at a higher bar, which leaves more with the holders. With
-  an honest executor bidding, the keeper first, holders keep the whole distance less its costs. With none, an
-  executor waits for the auction's last second and takes it out of the holders' value: 0.3 to 0.6% of the index in
-  an ordinary week, up to about 1.8% after a week in which a tenth of the index halved, 5.0% in one fill after one
-  coin of two doubled, 8.7% after it tripled. It is what a fee-less constant-weight pool loses to arbitrage, and no
-  fill can take more; on its weights an index has nothing to take
-  (`docs/design/rebalance.md`, sections 3 and 6). A fair price therefore needs a bidder, where a
-  price feed gave one whoever filled. The owner or guardian can cap it for a proposal by starting it with a quote
-  (`startRebalance(keepMask, prices, tolerance)`): a lone executor then keeps at most the tolerance of what it
-  trades, counted at the quote's prices, which are fixed at the start. If the market moves afterwards, a fill the
-  quote accepts can be worth less to the index at the prices of its own block: the tolerance, and on top of it what
-  the coins it gives have gained on the coins it takes since the quote, never beyond what the bar itself allows
-  (CA-M5). A stranger's start carries no quote, so the guardian replaces such a proposal within its six hours, and a
-  quote too tight for six hours of market lets its proposal expire unfilled. An index created off its weights
-  would carry its distance from its first day: on units alone a creator could name units far from the weights, let
-  others mint, and fill its own auction, 15.5% of a 50/50 index created 90/10 by value in one fill. So a creation
-  reverts unless every component's units lie within 5% of its weight at Pyth's prices (`OffWeights`), on a factory
-  with an oracle; and only wallets the factory's owner approved create an index (`setApprovedCreator`). A creator
-  who later changes the weights (`proposeWeights`, 7 days of notice) opens such a distance on purpose: Pyth's check
-  holds what its own last-second fill keeps to the tolerance of what it trades, each interval, and holders have the
-  notice to leave in. The app shows every index's coins against its weights, and every pending change of weights.
+- **A lone executor keeps up to the quote's tolerance.** Only the owner or guardian starts a rebalance, and every start
+  posts their quote (`startRebalance(keepMask, prices, tolerance)`): prices of theirs, fixed at the start, and a
+  tolerance. A fill must clear the bar and also bring in, at the quote's prices, at least `1 − tolerance` of what it
+  takes out, so an executor bidding alone keeps at most the tolerance of what it trades, counted at those prices. If the
+  market moves after the start, a fill the quote accepts can be worth less to the index at the prices of its own block:
+  the tolerance, and on top of it what the coins it gives have gained on the coins it takes since the quote, never
+  beyond what the bar itself allows (CA-M5). A quote too tight for six hours of market, the notice and the auction,
+  lets its proposal expire unfilled. The quote can only refuse: where it has a coin's worth wrong, or is loose, the
+  units are the bound. The executor names the units a rebalance settles at, and the index accepts them when their
+  weighted gain clears a bar that falls through the auction. Executors compete by filling earlier, at a higher bar,
+  which leaves more with the holders. With an honest executor bidding, the keeper first, holders keep the whole
+  distance less its costs. With none, and a quote that refuses nothing, an executor waits for the auction's last
+  second and takes the index's distance from its weights out of the holders' value: 0.3 to 0.6% of the index in an
+  ordinary week, up to about 1.8% after a week in which a tenth of the index halved, 5.0% in one fill after one coin of
+  two doubled, 8.7% after it tripled. It is what a fee-less constant-weight pool loses to arbitrage, and no fill can
+  take more; on its weights an index has nothing to take (`docs/design/rebalance.md`, sections 3, 6 and 10). A fair
+  price therefore needs a bidder, and the quote bounds what a lone one keeps. An index
+  created off its weights, or whose creator changes its weights (`proposeWeights`, 7 days of notice), carries such a
+  distance on purpose. The creator starts nothing, so it cannot fill its own unquoted auction at the last second, and
+  only wallets the factory's owner approved create an index (`setApprovedCreator`); the quote holds what any fill keeps
+  to the tolerance. The app shows every index's coins against its weights, and every pending change of weights.
 - **No mint, redeem or claim reads a price.** They are in kind, so nothing checks what a coin is worth when shares
   are issued or burned, and the app values an index from sources of its own. A fill is judged on units first, and
-  Pyth's prices can only refuse it, so where Pyth has a coin's worth wrong the units are the whole bound. Whatever
+  the roles' quote can only refuse it, so where a quote has a coin's worth wrong the units are the whole bound. Whatever
   the executor offers, one fill sends out at most 20% of each component's own units and at most
   doubles a component (V5-M2, RX-15), at most once every `MIN_REBALANCE_INTERVAL`, and it must raise the weighted
   product of the units. So a coin that is worthless and free to mint, by its issuer or through a forged bridge
@@ -64,13 +52,10 @@ What the contracts do not protect against, and what an app built on them has to 
   If an issuer mints tokens to every holder, as a stock split paid in tokens would, the index's new tokens belong to no
   share; if it burns them, that leg falls below its backing. Ondo does neither: its token's balance never changes,
   and each token tracks a multiplier of shares (`sValue`) that reinvested dividends raise and a split multiplies.
-  Pyth's check values such a token at its share's price times the sValue Ondo's `SyntheticSharesOracle` holds for it,
-  read at the fill, and only once settled: from the moment Ondo schedules a corporate action, at least 24 hours
-  ahead, until twenty minutes after its sValue lands, a fill that moves the leg and a creation that holds it wait
-  (`SValueUnavailable`), and so does any leg whose token Ondo's oracle on the chain does not hold. On Ethereum it
-  held 10 of the 353 listed tokens when last read, so the others cannot be created into an index or moved by a fill
-  there until Ondo registers them; BNB Chain's held 349. Exits read no price (CF-3,
-  `docs/design/ondo-svalue.md`).
+  No contract reads it: whoever values such a leg, the roles posting a quote, the keeper and the app, multiplies the
+  share's price by the sValue Ondo's `SyntheticSharesOracle` holds for it, and around a corporate action the guardian
+  keeps the leg or quotes it at its new sValue. A quote that values the leg at a stale sValue is a wrong quote: it can
+  only refuse a fill, and the units bound the rest. Exits read no price (CF-3, `docs/design/ondo-svalue.md`).
 - **A Coinbase stock token is not one share.** On Base, one of Coinbase's stock tokens redeems for its
   `multiplier()` shares (1.0005 for NVDAc and 8 for SNDKc when the list was read), which a dividend raises and a split
   multiplies while balances stay fixed: whoever values such a leg multiplies its feed by that multiplier, and a new
@@ -78,10 +63,10 @@ What the contracts do not protect against, and what an app built on them has to 
   so its evidence is a simulation run by Base's node, not a local fork test (`docs/design/coinbase-on-base.md`).
 - **Rebalances clear only when the distance pays for the fill.** An executor fills when the index's distance from its
   weights covers its gas and its swaps, so small indexes on mainnet rarely rebalance, and a
-  fresh index cannot rebalance until its own interval, 7 to 91 days, has passed since its creation. An unfilled auction expires, and for `REBALANCE_DELAY`
-  afterwards (less a second, CR-I02) only the owner and guardian can restart it. When the distance is under an
+  fresh index cannot rebalance until its own interval, 7 to 91 days, has passed since its creation. An unfilled auction
+  expires, and the owner or guardian may start the next at once, with a new quote. When the distance is under an
   executor's costs, anyone may still fill at the auction's last second with a gift of the bar's floor, 4.77e-7 of
-  the index, which pays the holders and restarts the interval.
+  the index, which pays the holders and restarts `MIN_REBALANCE_INTERVAL`.
 - **An index one holder owns can be walked.** An index with less than one whole share does not rebalance (R14, XA-27,
   RW-1): on a few raw shares a fill's gain cost nothing. From one share up a fill is paid for, but into the index, so
   whoever holds the whole supply pays itself and can still move the units off the weights over several intervals,
@@ -104,20 +89,19 @@ What the contracts do not protect against, and what an app built on them has to 
   compromised guardian can cancel each proposal at the last second of its auction and hold rebalancing off while the
   index drifts from its weights. It moves no funds, holders redeem throughout, and the owner ends it by replacing that
   guardian: 7 days of notice the guardian cannot cancel, since it may only cancel its own removal (DA-12). A guardian
-  can also stall without a cancel: a keep-mask rebalance that leaves a pair of small components moving can be
-  filled with a gift to that sliver. Its fill restarts only `MIN_REBALANCE_INTERVAL` for a rebalance without a keep mask, not
-  the index's own interval, so the stall can outlast the guardian's replacement by up to a week (XS-3), and by a
-  keep-mask auction the outgoing guardian left pending, `REBALANCE_DELAY` + `AUCTION_DURATION` more (RX-44); the owner and
-  the new guardian can start a keep-mask rebalance then too. A quote stalls the same way: one that refuses
-  every trade worth making still lets a gift through, and a fill without a keep mask restarts the index's whole
-  interval, up to 91 days, for strangers. The owner and the guardian may start again a week after any fill,
-  so that hold too outlasts the guardian's replacement by a week at most (RW-3). The same rule
-  gives a hostile guardian a window of its own, from a week after a fill to the end of the index's interval, in
-  which it can start and settle a sliver every week and keep strangers from ever starting; the owner can start in
-  that window too, and ends it for good by replacing the guardian.
-  While a replacement is pending, the owner cancels the outgoing guardian's
-  keep-mask proposals, and monitors alert on `RebalanceStarted` with a non-zero `keepMask` (RT-07). The owner has only
-  `REBALANCE_DELAY`, 2 hours, to cancel one before the guardian's own executor can fill it at `eta`.
+  can also stall without a cancel: a keep-mask rebalance that leaves a pair of small components moving, or a quote
+  that refuses every trade worth making, still lets a gift to a sliver through. Every fill restarts only
+  `MIN_REBALANCE_INTERVAL`, with a mask or without, under any quote, so such a stall outlasts the guardian's
+  replacement by up to a week (XS-3, RW-3), and by an auction the outgoing guardian left pending,
+  `REBALANCE_DELAY` + `AUCTION_DURATION` more (RX-44); the owner and the new guardian start the next rebalance then.
+  While a replacement is pending, the owner cancels the outgoing guardian's proposals, and monitors alert on
+  `RebalanceStarted` with a non-zero `keepMask` and on `RebalanceQuoted` with prices far from the market (RT-07). The
+  owner has only `REBALANCE_DELAY`, 2 hours, to cancel one before the guardian's own executor can fill it at `eta`.
+- **Only the owner or guardian starts a rebalance.** Every start posts their quote, so an index rebalances only when
+  one of them signs prices for it: weekly to quarterly per index, from the owner's or the guardian's Safe. An index
+  whose roles sign nothing drifts from its weights until they do. No funds are at risk, and holders mint and exit
+  throughout. Nobody else, an index's creator included, can open an auction, so no unquoted auction exists to be
+  filled at its last second.
 - **Issuers can freeze components, and some can burn them.** WBTC can be paused by its custodian, and so can MANA,
   CHZ, SENT, FLUID, GALA, FET, SNX, PLUME and the Ondo tokens (through Ondo's pause manager) by theirs (RX-55). After an
   issuer burns an index's balance, issue refuses until the leg is topped up, so no deposit refills the hole for earlier

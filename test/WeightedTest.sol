@@ -6,6 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {WeightedIndexFactory} from "../src/WeightedIndexFactory.sol";
 import {WeightedHub} from "../src/WeightedHub.sol";
 import {IWeightedIndexFactory} from "../src/interfaces/IWeightedIndexFactory.sol";
+import {IWeightedHub} from "../src/interfaces/IWeightedHub.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 
@@ -37,11 +38,44 @@ abstract contract WeightedTest is Test {
 
     function _deploy() internal {
         vm.warp(1_800_000_000);
-        factory = new WeightedIndexFactory(owner, guardian, address(0), address(new WeightedMath()), address(0));
+        factory = new WeightedIndexFactory(owner, guardian, address(new WeightedMath()));
         _approveCreator(creator);
         eth = new MockERC20("Ether", "ETH", 18);
         btc = new MockERC20("Bitcoin", "BTC", 8);
         usd = new MockERC20("Dollar", "USD", 6);
+    }
+
+    /// @dev The tolerance a test's start posts when the test is not about the quote: all of what a fill takes but a
+    ///      1e18th, so the quote refuses only a fill that brings in next to nothing and the bar judges the rest.
+    uint256 constant ANY_TOLERANCE = 1e18 - 1;
+
+    /// @dev A quote of one unit of account per raw unit of each of `n` components, read with ANY_TOLERANCE.
+    function _anyQuote(uint256 n) internal pure returns (uint256[] memory prices) {
+        prices = new uint256[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            prices[i] = 1;
+        }
+    }
+
+    /// @dev Starts a rebalance of `index` as the owner, the one way there is: with a quote, here one that refuses only
+    ///      a fill that brings in next to nothing.
+    function _startRebalance(IWeightedHub index, uint256 keepMask) internal {
+        _startRebalanceAs(owner, index, keepMask);
+    }
+
+    /// @dev As {_startRebalance}, sent by `who`.
+    function _startRebalanceAs(address who, IWeightedHub index, uint256 keepMask) internal {
+        uint256[] memory prices = _anyQuote(index.componentCount());
+        vm.prank(who);
+        index.startRebalance(keepMask, prices, ANY_TOLERANCE);
+    }
+
+    /// @dev As {_startRebalanceAs}, expecting the start to revert with `reason`.
+    function _startRebalanceExpecting(bytes memory reason, address who, IWeightedHub index, uint256 keepMask) internal {
+        uint256[] memory prices = _anyQuote(index.componentCount());
+        vm.expectRevert(reason);
+        vm.prank(who);
+        index.startRebalance(keepMask, prices, ANY_TOLERANCE);
     }
 
     /// @dev The owner lets `account` create indexes; `_deploy` approves `creator`, whom `_create` creates from.

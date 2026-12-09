@@ -177,11 +177,6 @@ test("RX-2: share-priced Ondo stock is never delivered, and counts as nothing wh
   assert.equal(M.deliversSharePricedStock({ need: 1n, held: 5n, sharePriced: false }), false);
 });
 
-test("a start is sent with room over what a hundred-coin index took, far under EIP-7825's cap", () => {
-  assert.ok(M.START_GAS_LIMIT > 2n * 94_000n);
-  assert.ok(M.START_GAS_LIMIT < 16_777_216n / 10n);
-});
-
 test("RX-16: a subsidised fill fits only what is left of the day's budget", () => {
   const spent = [{ at: 100n, usd: 40 }, { at: 90_000n, usd: 30 }];
   assert.deepEqual(M.subsidyFits(spent, 5, 90_100n, 50), { ok: true, window: [spent[1]] }, "profit needs no budget");
@@ -226,8 +221,14 @@ test("startStage: ready, in its notice, startable within the lead, or none", () 
 test("a fill costs its gas at the next block's base fee plus the tip, and nothing else", () => {
   const gwei = 10n ** 9n;
   assert.equal(M.fillCostUsd({ used: 1_000_000n, nextBase: 10n * gwei, tip: 2n * gwei, ethUsd: 3_000 }), 36);
-  // The ether a fill carries, Pyth's fee for the update it posts, is part of what it costs.
-  assert.equal(M.fillCostUsd({ used: 1_000_000n, nextBase: 10n * gwei, tip: 2n * gwei, ethUsd: 3_000, value: 10n ** 15n }), 39);
+});
+
+test("a simulated auction no start has opened carries a quote of one per raw unit of every leg, two to a word", () => {
+  const slots = { quote: 11n, quoteData: 1000n, quoteTolerance: 12n };
+  const both = 1n | (1n << 128n);
+  assert.deepEqual(M.anyQuoteState(3, slots), { 11: 3n, 12: 10n ** 18n - 1n, 1000: both, 1001: 1n });
+  assert.deepEqual(M.anyQuoteState(4, slots), { 11: 4n, 12: 10n ** 18n - 1n, 1000: both, 1001: both });
+  assert.deepEqual(Object.keys(M.anyQuoteState(200, slots)).length, 2 + 100, "two hundred legs in a hundred words");
 });
 
 test("RX-9, RY-7: only prices Pyth's contract returned identically from the signed update are kept", () => {
@@ -293,14 +294,3 @@ test("RZ-15: a fill mined past its own deadline is late; one mined at it, or sen
   assert.equal(M.minedLate(deadline + 12n, undefined), false);
 });
 
-test("valuedFeedId: a token's own feed counts, an Ondo share's only where the bot prices it at its sValue", () => {
-  const share = "0x" + "ab".repeat(32);
-  const other = "0x" + "cd".repeat(32);
-  const ids = [share];
-  assert.equal(M.valuedFeedId({ id: share.toUpperCase().replace("0X", "0x"), kind: 1 }, ids), share, "a token's own, lowercased");
-  assert.equal(M.valuedFeedId({ id: share, kind: 4n }, ids), share, "an Ondo share's named by the share-priced ids");
-  assert.equal(M.valuedFeedId({ id: other, kind: 4 }, ids), null, "a share's the bot would value without its sValue");
-  assert.equal(M.valuedFeedId({ id: share, kind: 2 }, ids), null, "a vault's");
-  assert.equal(M.valuedFeedId({ id: share, kind: 3 }, ids), null, "a multiplier token's");
-  assert.equal(M.valuedFeedId({ id: "0x" + "00".repeat(32), kind: 0 }, ids), null, "none");
-});

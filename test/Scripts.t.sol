@@ -223,7 +223,7 @@ contract ScriptsTest is Test {
         internal
         returns (WeightedIndexFactory, IndexZap, BasketBuilder, MintRequests)
     {
-        return deployer.deploy(owner_, guardian_, address(router), usdc, usdt, address(0), address(0));
+        return deployer.deploy(owner_, guardian_, address(router), usdc, usdt, address(0));
     }
 
     // ---------------------------------------------------------------------
@@ -283,7 +283,7 @@ contract ScriptsTest is Test {
 
         // Through `deploy`, which `run` hands OWNER_IS_NOT_A_SAFE (`test_A708_deployRun_readsEnvironment`).
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.OwnerNotASafe.selector, address(router)));
-        deployer.deploy(address(router), guardian, address(0), address(0), address(0), address(0), address(0));
+        deployer.deploy(address(router), guardian, address(0), address(0), address(0), address(0));
     }
 
     function test_XA07_checkOwnerRejectsASafeWithModules() public {
@@ -343,7 +343,7 @@ contract ScriptsTest is Test {
 
         vm.chainId(1);
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.GuardianMustBeASafe.selector, key));
-        deployer.deploy(safe, key, address(0), address(0), address(0), address(0), address(0));
+        deployer.deploy(safe, key, address(0), address(0), address(0), address(0));
     }
 
     function test_resolveRouter() public {
@@ -608,48 +608,6 @@ contract ScriptsTest is Test {
         deployer.checkDeployment(WeightedIndexFactory(address(fake)), zap, builder, requests);
     }
 
-    /// @dev The hub's price reader is its factory's, and on a pinned chain that reader reads the chain's own Pyth: an
-    ///      implementation naming another reader is refused anywhere, and on a pinned chain so is a factory whose fills
-    ///      read no Pyth or another one.
-    function test_deployWeighted_checkDeploymentRefusesAnotherPriceReader() public {
-        (WeightedIndexFactory factory, IndexZap zap, BasketBuilder builder, MintRequests requests) =
-            _deploy(owner, guardian);
-        address implementation = factory.IMPLEMENTATION();
-        address otherReader = makeAddr("otherReader");
-        vm.mockCall(implementation, abi.encodeWithSignature("PRICES()"), abi.encode(otherReader));
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                DeployChecks.WrongWiring.selector, "WeightedHub.PRICES", factory.PRICES(), otherReader
-            )
-        );
-        deployer.checkDeployment(factory, zap, builder, requests);
-        vm.clearMockedCalls();
-
-        // On Ethereum: a factory whose fills read no Pyth, and one whose reader reads another.
-        address pinned = MainnetAddresses.PYTH;
-        address somePyth = address(new SilentFallback());
-        (WeightedIndexFactory priced, IndexZap pricedZap, BasketBuilder pricedBuilder, MintRequests pricedRequests) =
-            deployer.deploy(owner, guardian, address(router), usdc, usdt, somePyth, address(0));
-        vm.chainId(1);
-        vm.expectRevert(
-            abi.encodeWithSelector(DeployChecks.WrongWiring.selector, "PythPrices.PYTH", pinned, address(0))
-        );
-        deployer.checkDeployment(factory, zap, builder, requests);
-        vm.expectRevert(abi.encodeWithSelector(DeployChecks.WrongWiring.selector, "PythPrices.PYTH", pinned, somePyth));
-        deployer.checkDeployment(priced, pricedZap, pricedBuilder, pricedRequests);
-
-        // A reader of the chain's own Pyth that reads no sValue, or another oracle's, is refused there too.
-        address reader = priced.PRICES();
-        vm.mockCall(reader, abi.encodeWithSignature("PYTH()"), abi.encode(pinned));
-        address book = MainnetAddresses.ONDO_SHARES_ORACLE;
-        vm.expectRevert(
-            abi.encodeWithSelector(DeployChecks.WrongWiring.selector, "PythPrices.SHARES_ORACLE", book, address(0))
-        );
-        deployer.checkDeployment(priced, pricedZap, pricedBuilder, pricedRequests);
-        vm.mockCall(reader, abi.encodeWithSignature("SHARES_ORACLE()"), abi.encode(book));
-        deployer.checkDeployment(priced, pricedZap, pricedBuilder, pricedRequests);
-    }
-
     /// @dev The zap and the builder of one deployment name the same DEX beside Uniswap: a builder naming another is
     ///      refused, address by address.
     function test_deployWeighted_checkDeploymentRefusesAnotherDex() public {
@@ -708,7 +666,6 @@ contract ScriptsTest is Test {
         vm.etch(MAINNET_UNIVERSAL_ROUTER, address(new MockUniversalRouter(MainnetAddresses.POOL_MANAGER)).code);
         vm.etch(MainnetAddresses.USDC, hex"00");
         vm.etch(MainnetAddresses.USDT, hex"00");
-        vm.etch(MainnetAddresses.PYTH, hex"00");
         vm.setEnv("UNIVERSAL_ROUTER", vm.toString(MAINNET_UNIVERSAL_ROUTER));
         vm.setEnv("USDC", vm.toString(MainnetAddresses.USDC));
         vm.setEnv("USDT", vm.toString(MainnetAddresses.USDT));
@@ -743,7 +700,6 @@ contract ScriptsTest is Test {
         vm.etch(MAINNET_UNIVERSAL_ROUTER, hex"00");
         vm.etch(BnbChainAddresses.USDC, hex"00");
         vm.etch(BnbChainAddresses.USDT, hex"00");
-        vm.etch(BnbChainAddresses.PYTH, hex"00");
         vm.etch(BnbChainAddresses.PANCAKE_UNIVERSAL_ROUTER, hex"00");
         DeployWeighted bnb = new DeployWeightedThisBuild();
         assertTrue(bnb.isPinnedChain());
@@ -767,8 +723,8 @@ contract ScriptsTest is Test {
         address[] memory market = bnb.marketContracts(bnbRouter);
         assertEq(
             market.length,
-            3 + BnbChainAddresses.COUNT + 3,
-            "the router, its PoolManager, PancakeSwap's router, the tokens, 2 stables, Pyth"
+            3 + BnbChainAddresses.COUNT + 2,
+            "the router, its PoolManager, PancakeSwap's router, the tokens, 2 stables"
         );
         assertEq(market[0], bnbRouter);
         assertEq(market[1], BnbChainAddresses.POOL_MANAGER);
@@ -790,7 +746,7 @@ contract ScriptsTest is Test {
 
         // A mainnet: a key may not own the factory, another build is not broadcast, a Safe deploys from the book alone.
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.OwnerMustBeContract.selector, owner));
-        bnb.deploy(owner, guardian, address(0), address(0), address(0), address(0), address(0));
+        bnb.deploy(owner, guardian, address(0), address(0), address(0), address(0));
         address safeOwner = address(new MockSafe(3));
         DeployWeighted other = new DeployWeightedOtherBuild();
         bytes32 built = other.buildInitCodeHashes()[0];
@@ -799,9 +755,9 @@ contract ScriptsTest is Test {
                 DeployWeighted.BuildNotReleased.selector, "WeightedIndexFactory", bytes32(uint256(1)), built
             )
         );
-        other.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0), address(0));
+        other.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0));
         (WeightedIndexFactory factory, IndexZap zap, BasketBuilder builder, MintRequests requests) =
-            bnb.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0), address(0));
+            bnb.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0));
         assertEq(factory.owner(), safeOwner);
         assertEq(address(zap.ROUTER()), bnbRouter);
         assertEq(zap.POOL_MANAGER(), BnbChainAddresses.POOL_MANAGER);
@@ -847,7 +803,6 @@ contract ScriptsTest is Test {
         vm.etch(BnbChainAddresses.UNIVERSAL_ROUTER, hex"00");
         vm.etch(BaseAddresses.USDC, hex"00");
         vm.etch(BaseAddresses.USDT, hex"00");
-        vm.etch(BaseAddresses.PYTH, hex"00");
         vm.etch(BaseAddresses.AERO_METAROUTER, hex"00");
         vm.etch(BaseAddresses.AERO_CL_FACTORY, hex"00");
         vm.etch(BaseAddresses.AERO_VOLATILE_FACTORY, hex"00");
@@ -872,8 +827,8 @@ contract ScriptsTest is Test {
         address[] memory market = base.marketContracts(baseRouter);
         assertEq(
             market.length,
-            6 + BaseAddresses.COUNT + 3,
-            "the router, its PoolManager, Aero's router and factories, the tokens, 2 stables, Pyth"
+            6 + BaseAddresses.COUNT + 2,
+            "the router, its PoolManager, Aero's router and factories, the tokens, 2 stables"
         );
         assertEq(market[1], BaseAddresses.POOL_MANAGER);
         assertEq(market[2], BaseAddresses.AERO_METAROUTER);
@@ -891,7 +846,7 @@ contract ScriptsTest is Test {
 
         // A mainnet: a key may not own the factory, another build is not broadcast, a Safe deploys from the book alone.
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.OwnerMustBeContract.selector, owner));
-        base.deploy(owner, guardian, address(0), address(0), address(0), address(0), address(0));
+        base.deploy(owner, guardian, address(0), address(0), address(0), address(0));
         address safeOwner = address(new MockSafe(3));
         DeployWeighted other = new DeployWeightedOtherBuild();
         bytes32 built = other.buildInitCodeHashes()[0];
@@ -900,9 +855,9 @@ contract ScriptsTest is Test {
                 DeployWeighted.BuildNotReleased.selector, "WeightedIndexFactory", bytes32(uint256(1)), built
             )
         );
-        other.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0), address(0));
+        other.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0));
         (WeightedIndexFactory factory, IndexZap zap, BasketBuilder builder, MintRequests requests) =
-            base.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0), address(0));
+            base.deploy(safeOwner, guardian, address(0), address(0), address(0), address(0));
         assertEq(factory.owner(), safeOwner);
         assertEq(address(zap.ROUTER()), baseRouter);
         assertEq(zap.POOL_MANAGER(), BaseAddresses.POOL_MANAGER);
@@ -933,44 +888,9 @@ contract ScriptsTest is Test {
 
         vm.chainId(1);
         vm.etch(MainnetAddresses.USDT, hex"00");
-        vm.etch(MainnetAddresses.PYTH, hex"00");
         assertEq(deployer.resolveStable("USDT", address(0), MainnetAddresses.USDT), MainnetAddresses.USDT);
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.MainnetOverride.selector, "USDT", usdt));
         deployer.resolveStable("USDT", usdt, MainnetAddresses.USDT);
-    }
-
-    /// @dev Pyth's contract is the chain's own on a pinned chain: zero takes the book's, any other is refused, and
-    ///      the book's must have code. Elsewhere zero builds a factory whose fills no price checks, and a given address
-    ///      must have code.
-    function test_resolvePyth_isPinnedOnMainnetsAndOptionalElsewhere() public {
-        assertEq(deployer.resolvePyth(address(0)), address(0), "off a pinned chain, none");
-        vm.expectRevert(abi.encodeWithSelector(DeployChecks.AddressHasNoCode.selector, "PYTH", owner));
-        deployer.resolvePyth(owner);
-        address somePyth = address(new SilentFallback());
-        assertEq(deployer.resolvePyth(somePyth), somePyth);
-
-        vm.chainId(1);
-        vm.expectRevert(abi.encodeWithSelector(DeployChecks.AddressHasNoCode.selector, "PYTH", MainnetAddresses.PYTH));
-        deployer.resolvePyth(address(0));
-        vm.etch(MainnetAddresses.PYTH, hex"00");
-        assertEq(deployer.resolvePyth(address(0)), MainnetAddresses.PYTH, "a mainnet takes the book's");
-        vm.expectRevert(abi.encodeWithSelector(DeployChecks.MainnetOverride.selector, "PYTH", somePyth));
-        deployer.resolvePyth(somePyth);
-        vm.chainId(BnbChainAddresses.CHAIN_ID);
-        assertEq(deployer.pinnedPyth(), BnbChainAddresses.PYTH);
-    }
-
-    /// @dev Ondo's oracle is the book's on Ethereum and BNB Chain, none on Base, where Ondo has none, and none off the
-    ///      pinned chains: nothing in the environment names it.
-    function test_resolveSharesOracle_isTheBooksWhereOndoHasOne() public {
-        assertEq(deployer.resolveSharesOracle(), address(0), "off a pinned chain, none");
-        vm.chainId(1);
-        assertEq(deployer.resolveSharesOracle(), MainnetAddresses.ONDO_SHARES_ORACLE);
-        vm.chainId(BnbChainAddresses.CHAIN_ID);
-        assertEq(deployer.resolveSharesOracle(), BnbChainAddresses.ONDO_SHARES_ORACLE);
-        vm.chainId(BaseAddresses.CHAIN_ID);
-        assertEq(deployer.resolveSharesOracle(), address(0), "Base has none");
-        assertEq(deployer.pinnedSharesOracle(), address(0));
     }
 
     /// @dev XA-38: the release record freezes what was deployed, and the check proves a deployment is one build.
@@ -1009,7 +929,7 @@ contract ScriptsTest is Test {
         vm.chainId(1);
         vm.prank(DEFAULT_SENDER);
         vm.expectRevert(DeployChecks.BroadcasterRequired.selector);
-        deployer.deploy(owner, guardian, address(router), usdc, usdt, address(0), address(0));
+        deployer.deploy(owner, guardian, address(router), usdc, usdt, address(0));
         deployer.checkBroadcaster();
         vm.chainId(31337);
         vm.prank(DEFAULT_SENDER);
@@ -1032,10 +952,10 @@ contract ScriptsTest is Test {
 
         vm.chainId(1);
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.OwnerMustBeContract.selector, owner));
-        deployer.deploy(owner, guardian, address(0), address(0), address(0), address(0), address(0));
+        deployer.deploy(owner, guardian, address(0), address(0), address(0), address(0));
         MockSafe singleSigner = new MockSafe(1);
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.OwnerThresholdTooLow.selector, address(singleSigner), 1));
-        deployer.deploy(address(singleSigner), guardian, address(0), address(0), address(0), address(0), address(0));
+        deployer.deploy(address(singleSigner), guardian, address(0), address(0), address(0), address(0));
     }
 
     /// @dev CF-5. The constants are the release record: this build's init-code hashes. A change to src/, to a
@@ -1059,7 +979,6 @@ contract ScriptsTest is Test {
         vm.etch(MAINNET_UNIVERSAL_ROUTER, address(new MockUniversalRouter(MainnetAddresses.POOL_MANAGER)).code);
         vm.etch(MainnetAddresses.USDC, hex"00");
         vm.etch(MainnetAddresses.USDT, hex"00");
-        vm.etch(MainnetAddresses.PYTH, hex"00");
         address safe = address(new MockSafe(3));
 
         DeployWeighted other = new DeployWeightedOtherBuild();
@@ -1070,7 +989,7 @@ contract ScriptsTest is Test {
                 DeployWeighted.BuildNotReleased.selector, "WeightedIndexFactory", bytes32(uint256(1)), built[0]
             )
         );
-        other.deploy(safe, guardian, address(0), address(0), address(0), address(0), address(0));
+        other.deploy(safe, guardian, address(0), address(0), address(0), address(0));
 
         bytes32[5] memory wrongZap = [built[0], bytes32(0), built[2], built[3], built[4]];
         vm.expectRevert(
@@ -1095,8 +1014,7 @@ contract ScriptsTest is Test {
 
         DeployWeighted same = new DeployWeightedThisBuild();
         assertEq(same.releaseInitCodeHashes()[1], built[1], "a record of this build");
-        (WeightedIndexFactory factory,,,) =
-            same.deploy(safe, guardian, address(0), address(0), address(0), address(0), address(0));
+        (WeightedIndexFactory factory,,,) = same.deploy(safe, guardian, address(0), address(0), address(0), address(0));
         assertEq(factory.owner(), safe, "the recorded build broadcasts on chain 1");
     }
 
@@ -1158,14 +1076,13 @@ contract ScriptsTest is Test {
         vm.chainId(1);
         vm.etch(MAINNET_UNIVERSAL_ROUTER, address(new MockUniversalRouter(MainnetAddresses.POOL_MANAGER)).code);
         address[] memory tokens = Listings.all();
-        address[] memory expected = new address[](tokens.length + 5);
+        address[] memory expected = new address[](tokens.length + 4);
         (expected[0], expected[1]) = (MAINNET_UNIVERSAL_ROUTER, MainnetAddresses.POOL_MANAGER);
         for (uint256 i = 0; i < tokens.length; ++i) {
             expected[i + 2] = tokens[i];
         }
-        (expected[tokens.length + 2], expected[tokens.length + 3], expected[tokens.length + 4]) =
-        (MainnetAddresses.USDC, MainnetAddresses.USDT, MainnetAddresses.PYTH);
-        assertEq(expected.length, Listings.COUNT + 5);
+        (expected[tokens.length + 2], expected[tokens.length + 3]) = (MainnetAddresses.USDC, MainnetAddresses.USDT);
+        assertEq(expected.length, Listings.COUNT + 4);
         market = deployer.marketContracts(MAINNET_UNIVERSAL_ROUTER);
         assertEq(market.length, expected.length);
         for (uint256 i = 0; i < expected.length; ++i) {
@@ -1180,11 +1097,8 @@ contract ScriptsTest is Test {
         vm.etch(MainnetAddresses.WETH, address(new SilentFallback()).code);
         vm.etch(MainnetAddresses.USDC, hex"00");
         vm.etch(MainnetAddresses.USDT, hex"00");
-        vm.etch(MainnetAddresses.PYTH, hex"00");
         vm.expectRevert(abi.encodeWithSelector(DeployChecks.RoleIsMarketContract.selector, MainnetAddresses.WETH));
-        deployer.deploy(
-            MainnetAddresses.WETH, guardian, address(0), address(0), address(0), address(0), MainnetAddresses.WETH
-        );
+        deployer.deploy(MainnetAddresses.WETH, guardian, address(0), address(0), address(0), MainnetAddresses.WETH);
     }
 
     // ---------------------------------------------------------------------
@@ -1195,8 +1109,7 @@ contract ScriptsTest is Test {
     ///      proposal with `ScriptUtils.symbolOf`, which reads the answer's offset and length before trusting them.
     function test_RT25_aSymbolInAnotherShapeIsAQuestionMarkNotARevert() public {
         ConfigureWeighted configure = new ConfigureWeighted();
-        WeightedIndexFactory factory =
-            new WeightedIndexFactory(owner, guardian, address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory factory = new WeightedIndexFactory(owner, guardian, address(new WeightedMath()));
         bytes memory eighteen = abi.encode(uint256(18));
         bytes[7] memory answers = [
             abi.encode(bytes32("MKR")), // a bytes32 symbol, as MKR's
@@ -1225,8 +1138,7 @@ contract ScriptsTest is Test {
     ///      run reads many such tokens and still ends.
     function test_aTokensAnswerIsBoundedInSizeAndInGas() public {
         ConfigureWeighted configure = new ConfigureWeighted();
-        WeightedIndexFactory factory =
-            new WeightedIndexFactory(owner, guardian, address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory factory = new WeightedIndexFactory(owner, guardian, address(new WeightedMath()));
         bytes memory long = new bytes(300);
         for (uint256 i = 0; i < long.length; ++i) {
             long[i] = "A";

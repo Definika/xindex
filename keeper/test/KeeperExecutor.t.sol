@@ -154,8 +154,7 @@ contract KeeperExecutorTest is WeightedTest {
     /// @dev Opens the auction and moves `into` seconds into it.
     function _open(uint256 into) internal {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.prank(stranger);
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + into);
     }
@@ -203,8 +202,7 @@ contract KeeperExecutorTest is WeightedTest {
             maxAmountsIn: maxIn,
             maxSupply: maxSupply,
             minUsdcDelta: minDelta,
-            deadline: deadline,
-            pythUpdate: new bytes[](0)
+            deadline: deadline
         });
     }
 
@@ -432,31 +430,17 @@ contract KeeperExecutorTest is WeightedTest {
         executor.fill(_auction(index, units, routes, maxIn, maxSupply, type(int256).min, deadline));
     }
 
-    /// @dev A fill carries ether only as Pyth's fee for an update it posts (`KeeperExecutorPythTest`). With no update
-    ///      it carries none, so the executor never comes to hold a fill's ether.
-    function test_aFillWithoutAnUpdateCarriesNoEther() public {
+    /// @dev A fill takes no ether: it is not payable, so the executor never comes to hold a fill's ether.
+    function test_aFillTakesNoEther() public {
         _open(index.AUCTION_DURATION());
         (, uint256[] memory in_) = _preview();
         KeeperExecutor.AuctionFill memory f =
             _auction(index, _units(), _routes(), in_, ANY_SUPPLY, type(int256).min, block.timestamp);
         vm.deal(keeper, 1);
         vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(KeeperExecutor.WrongPythFee.selector, 1, 0));
-        executor.fill{value: 1}(f);
+        (bool sent,) = address(executor).call{value: 1}(abi.encodeCall(KeeperExecutor.fill, (f)));
+        assertFalse(sent);
         assertEq(address(executor).balance, 0);
-    }
-
-    /// @dev This suite's factory has no oracle, so its indexes read no price and there is no Pyth contract to post
-    ///      an update to: a fill that carries one is refused by name, before any ether moves.
-    function test_anUpdateForAnIndexWithoutAnOracleIsRefused() public {
-        _open(index.AUCTION_DURATION());
-        (, uint256[] memory in_) = _preview();
-        KeeperExecutor.AuctionFill memory f =
-            _auction(index, _units(), _routes(), in_, ANY_SUPPLY, type(int256).min, block.timestamp);
-        f.pythUpdate = new bytes[](1);
-        vm.prank(keeper);
-        vm.expectRevert(KeeperExecutor.NoOracle.selector);
-        executor.fill(f);
     }
 
     // ---------------------------------------------------------------------
@@ -479,8 +463,7 @@ contract KeeperExecutorTest is WeightedTest {
         btc.mint(address(executor), 1e8);
 
         vm.warp(own.lastRebalance() + own.MIN_REBALANCE_INTERVAL());
-        vm.prank(keeper);
-        own.startRebalance(0);
+        _startRebalance(own, 0);
         (uint256 eta,) = own.pendingRebalance();
         vm.warp(eta);
         // The keeper names twice the BTC, which at nearly the whole weight clears the bar from the first second.
@@ -949,8 +932,7 @@ contract KeeperExecutorTest is WeightedTest {
     /// @dev A request escrow for another factory's indexes would let the keeper fill requests the factory check never
     ///      saw; the executor refuses it at construction.
     function test_constructorRefusesRequestsOnAnotherFactory() public {
-        WeightedIndexFactory other =
-            new WeightedIndexFactory(owner, guardian, address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory other = new WeightedIndexFactory(owner, guardian, address(new WeightedMath()));
         MintRequests elsewhere = new MintRequests(address(other), address(usdc), address(usdt));
         vm.expectRevert(abi.encodeWithSelector(KeeperExecutor.RequestsMismatch.selector, address(elsewhere)));
         new KeeperExecutor(
@@ -1383,90 +1365,93 @@ contract KeeperExecutorTest is WeightedTest {
     // The bot's view of the hub (XS-8)
     // ---------------------------------------------------------------------
 
-    /// @dev `WeightedHub`'s `_eta` and `_keepMask` slots, which the bot overrides by `eth_call` state to see an auction
-    ///      before it opens.
+    /// @dev `WeightedHub`'s `_eta` and `_keepMask` slots, and those of the quote every start posts, which the bot
+    ///      overrides by `eth_call` state to see an auction before it opens. `_quote` is a `uint128[]`: its length in
+    ///      slot 11, its prices two to a word from keccak256(slot 11), the even leg's in the low half.
     uint256 constant ETA_SLOT = 6;
     uint256 constant KEEP_MASK_SLOT = 7;
-    uint256 constant QUOTE_PROPOSAL_SLOT = 14;
+    uint256 constant QUOTE_SLOT = 11;
+    uint256 constant QUOTE_TOLERANCE_SLOT = 12;
 
-    /// @dev XS-8: keeper/bot/config.mjs names these slots, and on a real hub they are the pending auction's: writing
-    ///      them is what `pendingRebalance` reports, on a clone and on the implementation the bot's startup check
-    ///      probes, and a live auction lands in them. The next layout change fails here rather than at the bot's
-    ///      startup.
+    function _quoteData(uint256 word) internal pure returns (bytes32) {
+        return bytes32(uint256(keccak256(abi.encode(QUOTE_SLOT))) + word);
+    }
+
+    /// @dev XS-8: keeper/bot/config.mjs names these slots, and on a real hub they are the pending auction's and its
+    ///      quote's: writing them is what `pendingRebalance` and `rebalanceQuote` report, on a clone and on the
+    ///      implementation the bot's startup check probes, and a live auction and its quote land in them. The next
+    ///      layout change fails here rather than at the bot's startup.
     function test_XS8_theBotsHubSlotsAreTheHubs() public {
         string memory config = vm.readFile("bot/config.mjs");
         string memory pinned = string.concat(
-            "HUB_SLOTS = Object.freeze({ eta: ",
+            "export const HUB_SLOTS = Object.freeze({\n  eta: ",
             vm.toString(ETA_SLOT),
-            "n, keepMask: ",
+            "n,\n  keepMask: ",
             vm.toString(KEEP_MASK_SLOT),
-            "n, quoteProposal: ",
-            vm.toString(QUOTE_PROPOSAL_SLOT),
-            "n });"
+            "n,\n  quote: ",
+            vm.toString(QUOTE_SLOT),
+            "n,\n  quoteData: ",
+            vm.toString(_quoteData(0)),
+            "n,\n  quoteTolerance: ",
+            vm.toString(QUOTE_TOLERANCE_SLOT),
+            "n,\n});"
         );
-        assertTrue(vm.indexOf(config, pinned) != type(uint256).max, "config.mjs names slots 6, 7 and 14");
+        assertTrue(vm.indexOf(config, pinned) != type(uint256).max, "config.mjs names slots 6, 7, 11 and 12");
 
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
+        uint256[] memory prices = new uint256[](index.componentCount());
+        (prices[0], prices[1], prices[2]) = (3, 5, 7);
         vm.prank(guardian);
-        index.startRebalance(1);
+        index.startRebalance(1, prices, 0.25e18);
         (uint256 liveEta, uint256 liveMask) = index.pendingRebalance();
         assertEq(uint256(vm.load(address(index), bytes32(ETA_SLOT))), liveEta, "a live auction's eta is in slot 6");
         assertEq(uint256(vm.load(address(index), bytes32(KEEP_MASK_SLOT))), liveMask, "and its keep mask in slot 7");
+        assertEq(uint256(vm.load(address(index), bytes32(QUOTE_SLOT))), 3, "its quote's length in slot 11");
+        // The kept leg's price is recorded at zero.
+        assertEq(uint256(vm.load(address(index), _quoteData(0))), 5 << 128, "two prices a word");
+        assertEq(uint256(vm.load(address(index), _quoteData(1))), 7, "the odd one out in the low half");
+        assertEq(uint256(vm.load(address(index), bytes32(QUOTE_TOLERANCE_SLOT))), 0.25e18, "its tolerance in 12");
 
         address[2] memory hubs = [address(index), factory.IMPLEMENTATION()];
         for (uint256 i = 0; i < 2; ++i) {
             vm.store(hubs[i], bytes32(ETA_SLOT), bytes32(uint256(1234)));
             vm.store(hubs[i], bytes32(KEEP_MASK_SLOT), bytes32(uint256(5)));
+            vm.store(hubs[i], bytes32(QUOTE_TOLERANCE_SLOT), bytes32(uint256(9)));
             (uint256 eta, uint256 keepMask) = IWeightedHub(hubs[i]).pendingRebalance();
             assertEq(eta, 1234, "the eta slot is the hub's");
             assertEq(keepMask, 5, "the keepMask slot is the hub's");
+            (, uint256 tolerance) = IWeightedHub(hubs[i]).rebalanceQuote();
+            assertEq(tolerance, 9, "the quote's tolerance slot is the hub's");
         }
-
-        // The proposal a quote belongs to is in slot 14: zeroed there, as the bot's start simulation zeroes it, the
-        // hub reports no quote, though the prices are still stored.
-        // The eta stored above is long past, so the guardian may start again.
-        vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL() + 1 days);
-        uint256[] memory prices = new uint256[](index.componentCount());
-        for (uint256 i = 0; i < prices.length; ++i) {
-            prices[i] = 1;
-        }
-        vm.prank(guardian);
-        index.startRebalance(0, prices, 0);
-        assertEq(uint256(vm.load(address(index), bytes32(QUOTE_PROPOSAL_SLOT))), index.proposalCount());
+        vm.store(address(index), _quoteData(1), bytes32(uint256(11)));
         (uint256[] memory posted,) = index.rebalanceQuote();
-        assertEq(posted.length, prices.length);
-        vm.store(address(index), bytes32(QUOTE_PROPOSAL_SLOT), bytes32(0));
-        (posted,) = index.rebalanceQuote();
-        assertEq(posted.length, 0, "the quoteProposal slot is the hub's");
+        assertEq(posted[2], 11, "the quote's prices are the hub's");
     }
 
-    /// @dev The bot simulates a start by writing an eta into the hub, which opens an auction without counting a
-    ///      proposal. The hub holds a fill to a quote when `quoteProposal` equals `proposalCount`, so on an index
-    ///      never started, whose count is zero, the slot's own empty value names the simulated auction: its fill is
-    ///      held to a quote of no prices and fails with an out-of-bounds read. That stopped the keeper from starting
-    ///      any index's first auction. The bot writes a proposal id no index reaches instead, and config.mjs names it.
-    function test_theBotsNoQuoteValueBindsNoProposal() public {
-        string memory config = vm.readFile("bot/config.mjs");
-        assertTrue(
-            vm.indexOf(config, "NO_QUOTE_PROPOSAL = 2n ** 256n - 1n;") != type(uint256).max,
-            "config.mjs names the value written below"
-        );
+    /// @dev The bot simulates an auction no start has opened yet by writing its eta into the hub. Such an auction has
+    ///      no quote of its own: the slots hold the last start's, or nothing on an index never started, where the
+    ///      hub's read of them fails with an out-of-bounds read. So the bot writes a quote of one unit of account per
+    ///      raw unit of every leg at the widest tolerance (`M.anyQuoteState`), which refuses next to nothing, and the
+    ///      simulated fill settles as the owner's start with any quote would let it.
+    function test_theBotsAnyQuoteOpensAnAuctionNoStartHasOpened() public {
         assertEq(index.proposalCount(), 0, "an index never started");
-        // An auction at its last second, written as the bot's start check writes it.
+        // An auction at its last second, written as the bot's check of an auction ahead writes it.
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
         vm.store(address(index), bytes32(ETA_SLOT), bytes32(block.timestamp - index.AUCTION_DURATION()));
         uint256[] memory units = _units();
-
-        // Left at zero, the quote slot names proposal zero, the one being simulated.
         vm.expectRevert(stdError.indexOOBError);
         index.previewRebalance(units);
 
-        vm.store(address(index), bytes32(QUOTE_PROPOSAL_SLOT), bytes32(type(uint256).max));
-        (uint256[] memory posted,) = index.rebalanceQuote();
-        assertEq(posted.length, 0, "no quote binds the simulated auction");
+        vm.store(address(index), bytes32(QUOTE_SLOT), bytes32(uint256(3)));
+        vm.store(address(index), _quoteData(0), bytes32(uint256(1 | (1 << 128))));
+        vm.store(address(index), _quoteData(1), bytes32(uint256(1)));
+        vm.store(address(index), bytes32(QUOTE_TOLERANCE_SLOT), bytes32(uint256(1e18 - 1)));
+        (uint256[] memory posted, uint256 tolerance) = index.rebalanceQuote();
+        assertEq(posted, _anyQuote(3), "one per raw unit of every leg");
+        assertEq(tolerance, ANY_TOLERANCE);
         (, uint256[] memory in_) = _preview();
         _fill(executor, _routes(), in_, type(int256).min);
-        assertEq(index.rebalanceNonce(), 1, "and its fill settles, as a start of the keeper's would");
+        assertEq(index.rebalanceNonce(), 1, "and its fill settles");
     }
 
     uint256 constant COMPONENTS_SLOT = 0;

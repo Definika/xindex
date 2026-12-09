@@ -1,5 +1,13 @@
 # Ondo's tokens at Pyth's price times their sValue
 
+**Retired on chain on 2026-12-09.** No contract reads Ondo's `SyntheticSharesOracle` or Pyth any more: `PythPrices`
+and its `SharesOracle` feeds left `src/` with Pyth's check, and `SValueUnavailable` with them
+(`audits/retired/quoted-rebalance.md`). The rule this record sets stays off chain: whoever values an Ondo leg, the
+owner or guardian posting a quote with a start, the keeper and the app, multiplies the share's price by the
+token's settled sValue, and around a corporate action the guardian keeps the leg or quotes it at its new sValue
+(`docs/known-limitations.md`). A quote that values the leg at a stale sValue stops its own proposal, or lets through
+a fill the bar accepts, never more. What follows is the record as it stood, kept as history.
+
 The owner's call that day, asked how to fix the finding of 2026-11-25 (an Ondo leg priced at its share's feed without
 the token's multiplier): "Pyth × sValue". Pyth stays the one price source; Ondo's `SyntheticSharesOracle` supplies only
 the number of shares one token stands for, which Pyth cannot know.

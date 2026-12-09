@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { failedRequests, revertedFills, revertedRequestFills, shortRequests, skippedRequests } from "../../bot/backoff.mjs";
 import { CHAINS, MAINNET, parseConfig } from "../../bot/config.mjs";
+import { BASE_PRICE_IDS, BNB_PRICE_IDS, MAINNET_PRICE_IDS } from "../../bot/price-ids.mjs";
 import * as M from "../../bot/math.mjs";
 import { TxTracker } from "../../bot/nonce.mjs";
 import { ROUTE_REQUOTE_BLOCKS, createRoutes, marketOf, path } from "../../bot/routes.mjs";
@@ -22,17 +23,17 @@ const VALID = {
   PYTH_API_KEY: "key",
 };
 
-test("BNB Chain's and Base's entries are their address books' tokens, Uniswap V3 factory and Pyth", () => {
+// Pyth's contract on each chain is the bot's own, in no address book: the executor's chain fork suite checks it has code
+// there and that the table names it (`testFork_theChainTableIsTheChains`).
+test("BNB Chain's and Base's entries are their address books' tokens and Uniswap V3 factory", () => {
   const bnb = constants("BnbChainAddresses.sol");
   assert.equal(lower(BNB.usdc), bnb.get("USDC"));
   assert.equal(lower(BNB.weth), bnb.get("WBNB"), "WBNB is the routing hub");
   assert.equal(lower(BNB.v3Factory), bnb.get("UNISWAP_V3_FACTORY"));
-  assert.equal(lower(BNB.pyth), bnb.get("PYTH"));
   const base = constants("BaseAddresses.sol");
   assert.equal(lower(BASE.usdc), base.get("USDC"));
   assert.equal(lower(BASE.weth), base.get("WETH"));
   assert.equal(lower(BASE.v3Factory), base.get("UNISWAP_V3_FACTORY"));
-  assert.equal(lower(BASE.pyth), base.get("PYTH"));
   // Gas is valued at the gas coin's own Pyth price: BNB's on BNB Chain, ETH's on Base.
   const ids = constants("PythIds.sol");
   assert.equal(BNB.ethPriceId, ids.get("BNB"));
@@ -40,14 +41,13 @@ test("BNB Chain's and Base's entries are their address books' tokens, Uniswap V3
   // The float's decimals: BNB Chain's Binance-Peg USDC has eighteen (the address book's note), Base's six.
   assert.equal(BNB.usdcDecimals, 18);
   assert.equal(BASE.usdcDecimals, 6);
-  for (const c of [BNB, BASE]) {
-    assert.equal(c.feedsFromFactory, true, `${c.name} takes each token's feed from the factory`);
-    assert.deepEqual(c.priceIds, {});
-  }
+  // Each chain values its coins at the keeper's own catalogue: no factory names a feed.
+  assert.equal(BNB.priceIds, BNB_PRICE_IDS);
+  assert.equal(BASE.priceIds, BASE_PRICE_IDS);
+  assert.equal(MAINNET.priceIds, MAINNET_PRICE_IDS);
   assert.equal(BASE.l1FeeOracle, "0x420000000000000000000000000000000000000F", "OP Stack's GasPriceOracle predeploy");
   assert.equal(BNB.l1FeeOracle, null);
   assert.equal(MAINNET.l1FeeOracle, null);
-  assert.equal(MAINNET.feedsFromFactory, false);
 });
 
 test("each chain's gas defaults are its own, and an operator's setting still wins", () => {

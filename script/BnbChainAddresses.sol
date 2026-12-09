@@ -8,8 +8,7 @@ import {Listings} from "./Listings.sol";
 ///         the mint currencies and Uniswap's contracts there. This is the only copy: `DeployChecks`,
 ///         `ConfigureWeighted` and `CheckToken` read it on chain 56, and `test/fork/BnbChainAddresses.fork.t.sol`
 ///         checks it on chain (tokens by symbol and decimals, the router, the PoolManager and the V3 factory by their
-///         runtime code). Each token's Pyth feed is in `PriceFeeds`. Every address here was read on
-///         chain 56.
+///         runtime code). Every address here was read on chain 56.
 /// @dev The list is BNB Chain's first list, less what the owner's rulings exclude:
 ///      - DOGE (0xbA2aE424d960c26247Dd6c32edC70B295c744C43), AVAX (0x1CE0c2827e2eF14D5C4f29a091d735A204794041) and
 ///        FIL (0x0D8Ce2A99Bb6e3B7Db580eD848240e4a0F9aE153): each is a proxy whose admin, one externally owned key
@@ -461,18 +460,6 @@ library BnbChainAddresses {
     ///      Uniswap's router whose V3 and SWEEP commands take the same inputs, read from its verified source (Sourcify,
     ///      exact match; deployed at block 47,215,887). Its owner, a Safe of 3 of 7, can pause it.
     address internal constant PANCAKE_UNIVERSAL_ROUTER = 0xd9C500DfF816a1Da21A48A732d3498Bf09dc9AEB;
-    /// @dev Pyth's price contract, a proxy, through which the factory's `PythPrices` reads the price a fill is checked
-    ///      against. A filler posts a fresh update to it in its own transaction. Read
-    ///      on chain that day: it answers `priceFeedExists` for ETH/USD, and `DeployChecks` resolves it as it does the
-    ///      router.
-    address internal constant PYTH = 0x4D7E825f80bDf85e913E0DD2A2D54927e9dE1594;
-    /// @dev Ondo's `SyntheticSharesOracle`, which holds each Ondo token's sValue, the shares of its stock one token
-    ///      stands for: the factory's `PythPrices` values a leg of feed kind `SharesOracle` at its share's Pyth price
-    ///      times that sValue, once settled. Named in Ondo's documentation; verified
-    ///      source, not a proxy, the same code on Ethereum and BNB Chain, its runtime code hash pinned by the fork
-    ///      suite. Its admin role adds and removes assets and schedules corporate actions; its setter raises an
-    ///      sValue within each asset's allowed drift. It holds 349 of the list's 353 Ondo tokens.
-    address internal constant ONDO_SHARES_ORACLE = 0xF4Fd8a1B412633e10527454137A29Db7Aa35F15e;
 
     /// @notice Every coin of the list: WBNB, BTCB and ETH first, then the Binance-Peg coins, then BNB Chain's own
     ///         tokens, then Ondo's stocks and ETFs.

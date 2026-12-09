@@ -3,15 +3,12 @@ pragma solidity 0.8.28;
 
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IWeightedIndexFactory} from "./interfaces/IWeightedIndexFactory.sol";
 import {IWeightedHub} from "./interfaces/IWeightedHub.sol";
-import {IPythPrices} from "./interfaces/IPythPrices.sol";
 import {WeightedHub} from "./WeightedHub.sol";
-import {PythPrices} from "./PythPrices.sol";
 
 /// @title WeightedIndexFactory
 /// @notice An account the owner approved creates an index here, choosing each component's weight. Components come
@@ -23,8 +20,8 @@ import {PythPrices} from "./PythPrices.sol";
 ///        must be executed within PROPOSAL_WINDOW of becoming ready, or proposed again.
 ///      - The guardian can cancel pending listings and delist. It keeps that power while its replacement is pending.
 ///        It can cancel its own removal, but the owner can still replace it with another address.
-///      - Owner and guardian can cancel a pending rebalance on any index, and start one that leaves chosen components
-///        untouched.
+///      - Owner and guardian alone start a rebalance on any index, each start posting the quote its fills are held to,
+///        and cancel one. A start may leave chosen components untouched.
 ///      - Either role can pause the issue of new shares, on one index or on all, and only the owner resumes it: the
 ///        brake for an index or a build found to have a fault. It is read by an issue and by nothing else, so no
 ///        redeem, claim, transfer or rebalance can be paused, by anyone.
@@ -32,12 +29,8 @@ import {PythPrices} from "./PythPrices.sol";
 ///        be renounced.
 ///
 ///      Prices
-///      - No issue, redeem or claim reads one. A rebalance fill is checked against Pyth's prices through `PRICES`,
-///        which the constructor deploys with the chain's Pyth contract, at the feed {priceFeedOf} names for each
-///        token, and that check can only refuse a fill the units accept.
-///      - The owner sets a token's feed behind LISTING_DELAY, as a listing, and the guardian can cancel it. A feed
-///        reaches every index from the moment it is set, unlike a listing: a wrong one can only stop fills that move
-///        the token, or let one through that the units already accept, never take anything the units forbid.
+///      - No contract reads a feed, and no issue, redeem or claim reads a price. A rebalance fill is checked against
+///        the quote the owner or guardian posts with its start, which can only refuse a fill the units accept.
 ///      - A listing records the token's decimals, which only bound the units an index may start with. An index's
 ///        components and weights are fixed at creation, so no later listing or delisting reaches it. Its units are
 ///        the creator's at creation and move afterwards: a settlement writes new ones, and a streaming fee scales
@@ -70,9 +63,10 @@ import {PythPrices} from "./PythPrices.sol";
 ///
 ///      Creators
 ///      - Only an account the owner approved creates an index. No contract reads a price, so none can tell whether
-///        the units a creator names match its weights, and an index created off its weights loses that distance to
-///        whoever fills its auctions: the approval is what keeps a stranger from creating one. It is read at creation
-///        and nowhere else: an approved creator is bound by the whitelist and the fee caps, and withdrawing an
+///        the units a creator names match its weights. An index created off its weights is brought onto them by its
+///        first rebalance, under the roles' quote, so whoever fills it keeps at most the quote's tolerance of what it
+///        trades; the approval keeps strangers from creating indexes under this factory at all. It is read at
+///        creation and nowhere else: an approved creator is bound by the whitelist and the fee caps, and withdrawing an
 ///        approval reaches no index that exists.
 ///      - The factory records each index's creator. The creator receives the creator's fee shares and can hand the
 ///        role on, to any account: taking the role needs no approval.
@@ -97,8 +91,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     uint256 public constant MIN_COMPONENTS = 2;
     uint256 public constant MAX_COMPONENTS = 200;
     /// @inheritdoc IWeightedIndexFactory
-    uint256 public constant MAX_WEIGHT_DEVIATION = 0.05e18;
-    /// @inheritdoc IWeightedIndexFactory
     uint256 public constant WEIGHTS_DELAY = 7 days;
     uint256 public constant TOTAL_WEIGHT = 1e4;
     uint256 public constant MIN_RAW_UNITS = 1e4;
@@ -114,8 +106,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     uint256 public constant MIN_REBALANCE_INTERVAL = 7 days;
     uint256 public constant MAX_REBALANCE_INTERVAL = 91 days;
     address public immutable IMPLEMENTATION;
-    /// @inheritdoc IWeightedIndexFactory
-    address public immutable PRICES;
 
     uint8 private constant MAX_DECIMALS = 18;
     uint256 private constant BPS = 1e4;
@@ -134,13 +124,10 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     mapping(address token => uint256 eta) public listingEta;
     /// @dev The decimals a pending listing read from its token when it was proposed.
     mapping(address token => uint8 decimals) private _pendingDecimals;
-    mapping(address token => IPythPrices.PriceFeed feed) private _priceFeeds;
     /// @dev Each index's pending change of weights, and when it applies (`weightsEta`).
     mapping(address index => uint256[] weights) private _pendingWeights;
     /// @inheritdoc IWeightedIndexFactory
     mapping(address index => uint256 eta) public weightsEta;
-    mapping(address token => IPythPrices.PriceFeed feed) private _pendingPriceFeeds;
-    mapping(address token => uint256 eta) private _priceFeedEta;
 
     /// @inheritdoc IWeightedIndexFactory
     mapping(address account => bool approved) public isApprovedCreator;
@@ -174,24 +161,17 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
 
     // A zero guardian is allowed on purpose: it means the factory starts without one.
     // forge-lint: disable-next-item(missing-zero-check)
-    /// @param pyth Pyth's price contract on this chain, or zero for a factory whose fills no price checks: the deploy
-    ///        script refuses zero, and any address but the chain's own, on every chain it pins.
-    /// @param sharesOracle Ondo's `SyntheticSharesOracle` on this chain, from which `PRICES` reads an Ondo token's
-    ///        sValue, or zero where Ondo has none: the deploy script takes the chain's own, on every chain it pins.
-    constructor(address initialOwner, address initialGuardian, address pyth, address math, address sharesOracle)
-        Ownable(initialOwner)
-    {
+    /// @param math The settlement arithmetic, `WeightedMath`, deployed before the factory.
+    constructor(address initialOwner, address initialGuardian, address math) Ownable(initialOwner) {
         // A zero guardian is allowed on purpose, as above.
         // aderyn-fp-next-line(state-no-address-check)
         guardian = initialGuardian;
         emit GuardianSet(address(0), initialGuardian);
-        // The math is deployed on its own, before the factory: deployed here as well, the factory's init code passed
-        // EIP-3860's 49,152 bytes once weights could change. It is stateless, and the deploy script and
-        // `checkDeployment` pin its code as they pin the factory's.
+        // The math is deployed on its own, before the factory, which keeps the factory's init code clear of
+        // EIP-3860's 49,152 bytes. It is stateless, and the deploy script and `checkDeployment` pin its code as they
+        // pin the factory's.
         if (math.code.length == 0) revert NotAContract(math);
-        address prices = pyth == address(0) ? address(0) : address(new PythPrices(pyth, sharesOracle));
-        PRICES = prices;
-        IMPLEMENTATION = address(new WeightedHub(math, prices));
+        IMPLEMENTATION = address(new WeightedHub(math));
     }
 
     // ---------------------------------------------------------------------
@@ -242,15 +222,14 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     ) private returns (address index) {
         // The reentrancy guard covers the two calls here into addresses the factory did not deploy: the creation
         // fee's transfer at the end, and, in a creation with a first issue, the components the new index pulls from
-        // the creator. The factory itself calls no token. Validation only reads storage and Pyth's prices, and every
-        // write of this creation is made before the clone is initialized.
+        // the creator. The factory itself calls no token. Validation only reads storage, and every write of this
+        // creation is made before the clone is initialized.
         if (bytes(name).length == 0 || bytes(symbol).length == 0) revert EmptyString();
         if (msg.value != creationFee) revert WrongCreationFee(msg.value, creationFee);
         // Read before the clone is initialized, so no factory state is read after an external call.
         address recipient = platformFeeRecipient;
         IWeightedHub.ComponentInit[] memory inits = _componentInits(components);
         _validateComponents(components, inits);
-        if (PRICES != address(0)) _checkOnWeights(inits);
         IWeightedHub.Config memory config = _checkedConfig(params);
 
         bytes32 salt = _salt(msg.sender, keccak256(bytes(name)), keccak256(bytes(symbol)), _contentsHash(inits, config));
@@ -503,8 +482,7 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
 
     /// @dev Validates `components` against the whitelist, the unit and weight bounds and the duplicate rule. The
     ///      duplicate check marks each token in transient storage (EIP-1153) and clears the marks before returning:
-    ///      one pass, where comparing every pair cost 2.7M gas at two hundred components, gas the creation's price
-    ///      check needs (MAX_WEIGHT_DEVIATION).
+    ///      one pass, where comparing every pair cost 2.7M gas at two hundred components.
     function _validateComponents(ComponentSpec[] calldata components, IWeightedHub.ComponentInit[] memory inits)
         private
     {
@@ -549,37 +527,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
         // forge-lint: disable-next-line(inline-assembly)
         assembly ("memory-safe") {
             tstore(token, 0)
-        }
-    }
-
-    /// @dev Each component's share of the new index's value at Pyth's prices lies within MAX_WEIGHT_DEVIATION of its
-    ///      weight, relative to the weight, or the creation reverts OffWeights: the units the creator names start the
-    ///      index on its weights, as a price can show it. Each unit is valued as arriving, Pyth's price less its
-    ///      confidence; a stale or missing price reverts, so a creator posts Pyth's update first. Exact in integers:
-    ///      a value is at most 2^214 (MAX_UNITS times the reader's largest value), so the sums and products below fit.
-    function _checkOnWeights(IWeightedHub.ComponentInit[] memory inits) private view {
-        uint256 n = inits.length;
-        address[] memory tokens = new address[](n);
-        IPythPrices.PriceFeed[] memory feeds = new IPythPrices.PriceFeed[](n);
-        uint8[] memory decimals = new uint8[](n);
-        for (uint256 i = 0; i < n; ++i) {
-            address token = inits[i].token;
-            (tokens[i], feeds[i], decimals[i]) = (token, _priceFeeds[token], decimalsOf[token]);
-        }
-        uint256[] memory values = IPythPrices(PRICES).valuesWith(tokens, feeds, decimals, false);
-        uint256 total = 0;
-        for (uint256 i = 0; i < n; ++i) {
-            values[i] *= inits[i].units;
-            total += values[i];
-        }
-        for (uint256 i = 0; i < n; ++i) {
-            uint256 share = values[i] * TOTAL_WEIGHT;
-            uint256 target = inits[i].weight * total;
-            uint256 gap = share > target ? share - target : target - share;
-            // the allowance rounds down, against the creator
-            if (gap > Math.mulDiv(target, MAX_WEIGHT_DEVIATION, 1e18)) {
-                revert OffWeights(inits[i].token, inits[i].weight, share / total);
-            }
         }
     }
 
@@ -707,13 +654,12 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
     }
 
     /// @inheritdoc IWeightedIndexFactory
-    /// @dev Only on a factory with an oracle: a change opens a distance between the units and the weights, which Pyth's
-    ///      check on every fill bounds to its tolerance; on units alone the creator could take that distance through
-    ///      its own auction (the design rule "An index is created on its weights").
+    /// @dev A change opens a distance between the units and the weights. The index's next rebalance closes it under
+    ///      the roles' quote, which holds whoever fills, the creator included, to the quote's tolerance of what it
+    ///      trades.
     function proposeWeights(address index, uint256[] calldata weights) external {
         if (!isIndex[index]) revert NotIndex(index);
         if (msg.sender != creatorOf[index]) revert Unauthorized(msg.sender);
-        if (PRICES == address(0)) revert NoOracle();
         // A view on our own clone, by STATICCALL: nothing it reaches can change state, so nothing re-enters.
         // aderyn-fp-next-line(reentrancy-state-change)
         if (weights.length != IWeightedHub(index).componentWeights().length) revert InvalidWeights();
@@ -751,59 +697,6 @@ contract WeightedIndexFactory is IWeightedIndexFactory, Ownable2Step, Reentrancy
         delete weightsEta[index];
         delete _pendingWeights[index];
         IWeightedHub(index).setWeights(weights);
-    }
-
-    // ---------------------------------------------------------------------
-    // Price feeds
-    // ---------------------------------------------------------------------
-
-    /// @inheritdoc IWeightedIndexFactory
-    function priceFeedOf(address token) external view returns (IPythPrices.PriceFeed memory) {
-        return _priceFeeds[token];
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function pendingPriceFeed(address token) external view returns (IPythPrices.PriceFeed memory feed, uint256 eta) {
-        return (_pendingPriceFeeds[token], _priceFeedEta[token]);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function proposePriceFeed(address token, IPythPrices.PriceFeed calldata feed) external onlyOwner {
-        address prices = PRICES;
-        if (prices == address(0)) revert NoOracle();
-        // Pyth's contract on a chain knows a feed only once someone has posted an update of it there, so the factory
-        // does not ask: on BNB Chain 343 of the 364 feeds had never been posted, and a creation and a fill
-        // each post their own. A wrong id can only refuse, as a missing price does.
-        if ((feed.kind == IPythPrices.FeedKind.None) != (feed.id == bytes32(0))) revert InvalidPriceFeed(feed.id);
-        uint256 pending = _priceFeedEta[token];
-        if (pending != 0 && block.timestamp <= pending + PROPOSAL_WINDOW) revert PriceFeedPending(token, pending);
-
-        uint256 eta = block.timestamp + LISTING_DELAY;
-        _priceFeedEta[token] = eta;
-        _pendingPriceFeeds[token] = feed;
-        emit PriceFeedProposed(token, feed.id, feed.kind, eta);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function cancelPriceFeed(address token) external onlyOwnerOrGuardian {
-        if (_priceFeedEta[token] == 0) revert NoPendingPriceFeed(token);
-        delete _priceFeedEta[token];
-        delete _pendingPriceFeeds[token];
-        emit PriceFeedCancelled(token);
-    }
-
-    /// @inheritdoc IWeightedIndexFactory
-    function executePriceFeed(address token) external {
-        uint256 eta = _priceFeedEta[token];
-        if (eta == 0) revert NoPendingPriceFeed(token);
-        if (block.timestamp < eta) revert PriceFeedNotReady(token, eta);
-        if (block.timestamp > eta + PROPOSAL_WINDOW) revert PriceFeedExpired(token, eta + PROPOSAL_WINDOW);
-
-        IPythPrices.PriceFeed memory feed = _pendingPriceFeeds[token];
-        delete _priceFeedEta[token];
-        delete _pendingPriceFeeds[token];
-        _priceFeeds[token] = feed;
-        emit PriceFeedSet(token, feed.id, feed.kind);
     }
 
     // ---------------------------------------------------------------------

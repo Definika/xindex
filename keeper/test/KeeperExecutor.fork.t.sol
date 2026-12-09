@@ -88,9 +88,8 @@ contract KeeperExecutorForkTest is Test {
         guardian = vm.createWallet("guardian");
         _installGuardian(guardian.addr);
 
-        WeightedIndexFactory factory = new WeightedIndexFactory(
-            execOwner, makeAddr("guardian role"), address(0), address(new WeightedMath()), address(0)
-        );
+        WeightedIndexFactory factory =
+            new WeightedIndexFactory(execOwner, makeAddr("guardian role"), address(new WeightedMath()));
         MintRequests requests = new MintRequests(address(factory), A.USDC, A.USDT);
         executor = new KeeperExecutor(
             IV3SwapRouter(F.SWAP_ROUTER_02),

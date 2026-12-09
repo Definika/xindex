@@ -72,7 +72,7 @@ contract WeightedHubQuoteTest is WeightedTest {
     function test_onlyTheOwnerOrGuardianPostsAQuote() public {
         uint256[] memory prices = _moved();
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        assertTrue(index.canStartRebalance(), "a stranger may start, without a quote");
+        assertTrue(index.canStartRebalance(), "the roles may start");
         address[2] memory others = [stranger, creator];
         for (uint256 i = 0; i < others.length; ++i) {
             vm.prank(others[i]);
@@ -176,8 +176,8 @@ contract WeightedHubQuoteTest is WeightedTest {
     // What a quote does to a fill
     // ---------------------------------------------------------------------
 
-    /// @dev Without a quote, an executor alone at the last second keeps the index's distance from its weights. With
-    ///      the market's prices posted at the start, it keeps at most the tolerance of what it trades.
+    /// @dev Under the bar alone, an executor alone at the last second keeps the index's distance from its weights.
+    ///      With the market's prices posted at the start, it keeps at most the tolerance of what it trades.
     function test_aQuoteCapsWhatALoneExecutorKeeps() public {
         uint256[] memory prices = _moved();
         _openQuoted(0, prices, TOLERANCE, index.AUCTION_DURATION());
@@ -204,7 +204,9 @@ contract WeightedHubQuoteTest is WeightedTest {
         (uint256 valueOut, uint256 valueIn) = _values(units, least, prices);
         assertLe((valueOut - valueIn) * 1e18, valueOut * TOLERANCE, "it kept at most the tolerance of what it traded");
         uint256 worth = units[0] * prices[0] + units[1] * prices[1] + units[2] * prices[2];
-        assertLt((valueOut - valueIn) * 1e6 / worth, 600, "under 0.06% of the index, against 0.6166% without a quote");
+        assertLt(
+            (valueOut - valueIn) * 1e6 / worth, 600, "under 0.06% of the index, against 0.6166% under the bar alone"
+        );
         assertEq(index.rebalanceNonce(), 1);
     }
 
@@ -251,24 +253,21 @@ contract WeightedHubQuoteTest is WeightedTest {
         assertEq(index.rebalanceNonce(), 1);
     }
 
-    /// @dev The quote belongs to the proposal it was posted with. A later start without one is bound by the bar
-    ///      alone, though the old prices are still in storage.
+    /// @dev The quote belongs to the proposal it was posted with: the next start posts its own, and a fill of that
+    ///      proposal is judged by the new quote alone, though the old one refused it.
     function test_aQuoteEndsWithItsProposal() public {
         _openQuoted(0, _moved(), TOLERANCE, index.AUCTION_DURATION() + 1);
-        // Expired unfilled: strangers wait out the hold-off, then one starts, with no quote.
-        (uint256 eta,) = index.pendingRebalance();
-        vm.warp(eta + index.AUCTION_DURATION() + index.REBALANCE_DELAY());
-        vm.prank(stranger);
-        index.startRebalance(0);
+        // Expired unfilled: the guardian restarts at once, with a quote that asks for next to nothing.
+        _startRebalanceAs(guardian, index, 0);
         assertEq(index.proposalCount(), 2);
-        (uint256[] memory none, uint256 noTolerance) = index.rebalanceQuote();
-        assertEq(none.length, 0);
-        assertEq(noTolerance, 0);
+        (uint256[] memory posted, uint256 tolerance) = index.rebalanceQuote();
+        assertEq(posted, _anyQuote(3));
+        assertEq(tolerance, ANY_TOLERANCE);
 
-        (eta,) = index.pendingRebalance();
+        (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + index.AUCTION_DURATION());
         executor.execute(index, _greedy(), "");
-        assertEq(index.rebalanceNonce(), 1, "the fill the old quote refused settles under the bar alone");
+        assertEq(index.rebalanceNonce(), 1, "the fill the old quote refused settles under the new one");
     }
 
     /// @dev A second quote overwrites the first, entry for entry, a kept component's with zero.
@@ -284,7 +283,7 @@ contract WeightedHubQuoteTest is WeightedTest {
         assertEq(index.proposalCount(), 2);
     }
 
-    /// @dev The quoted start is the plain start with a quote: it takes no ether either.
+    /// @dev The quoted start, the only start there is, takes no ether.
     function test_aQuotedStartTakesNoEther() public {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
         vm.deal(guardian, 1 ether);

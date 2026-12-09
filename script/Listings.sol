@@ -3,8 +3,7 @@ pragma solidity 0.8.28;
 
 import {MainnetAddresses as M} from "./MainnetAddresses.sol";
 
-/// @notice The Ethereum tokens Xindex lists, in listing order, and each one's trust tier. Each token's Pyth feed is in
-///         `PriceFeeds`, for the check that can only refuse a fill (`docs/design/pyth-check.md`). What the list holds:
+/// @notice The Ethereum tokens Xindex lists, in listing order, and each one's trust tier. What the list holds:
 ///         - The issuer's own contract for each coin Ethereum has, Bitcoin as WBTC, and Tether Gold.
 ///         - Wormhole's copies of SOL and AVAX, labelled Bridged (docs/design/wormhole-legs.md).
 ///         - Every Ondo stock and ETF Pyth has a feed for, ANTon among them, each `Custodial`

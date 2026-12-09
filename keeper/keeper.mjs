@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Xindex keeper: starts and fills `WeightedHub` auctions through its own `KeeperExecutor`. It holds no role in the
-// protocol (starting and filling are open to anyone); its key is a dedicated hot key that can only fill. See README.md.
+// Xindex keeper: fills `WeightedHub` auctions through its own `KeeperExecutor`. It holds no role in the protocol
+// (filling is open to anyone); its key is a dedicated hot key that can only fill. See README.md.
 //
-// A fill names the units the index settles at, and the index accepts them when a weighted gain in units clears the
-// auction's bar, which falls with time. On a factory with an oracle the index then checks the fill against Pyth's
-// prices of the last minute, a check that can only refuse, so the fill carries Pyth's signed update and the executor
-// posts it first. The keeper prices its own trades, off chain, at Pyth's prices from Hermes, each confirmed by Pyth's
-// contract before anything is valued at it.
+// Only an index's owner or guardian starts a rebalance, and every start posts a quote: their prices, fixed for that
+// proposal. A fill names the units the index settles at, and the index accepts them when a weighted gain in units
+// clears the auction's bar, which falls with time, and when, at the quote, they bring in at least what they take out
+// less the quote's tolerance. No contract reads a price. The keeper prices its own trades, off chain, at Pyth's
+// prices from Hermes, each confirmed by Pyth's contract before anything is valued at it.
 //
 // Every block L, with T = L's timestamp + 12, the one block a fill sent now can land in:
 //   1. for each open auction the bot names, at its prices, the units that clear the bar at T while leaving the index
@@ -16,40 +16,33 @@
 //      floor at least what that decision needs, a supply bound, and a deadline of T; an auction whose fills revert
 //      on chain is backed off, and left after MAX_REVERTED_FILLS. The bar falls, so a fill that does not pay yet pays
 //      later if the index is far enough from its weights, and the first keeper it pays fills it;
-//   3. every 25 blocks, an index anyone may restart is started only when a simulation of its auction at its last
-//      second, where the bar is lowest, would pay;
+//   3. every 25 blocks, with NEEDS_FILE set, an auction not open yet (one in its notice, or one the owner or guardian
+//      may start now or within PRESTOCK_LEAD_SECONDS) is simulated at its last second, where the bar is lowest, and
+//      the stock its fill would deliver goes on the restock's board ahead of it;
 //   4. with FILL_REQUESTS on and nothing else to send, each open `MintRequests` request is simulated the same way and
 //      the most profitable fill sent: a mint request at exactly its limit in shares, a redeem request at exactly its
 //      limit in its stablecoin.
 
 import { renameSync, writeFileSync } from "node:fs";
 import { encodeFunctionData, getAddress } from "viem";
-import { FRESH_SECONDS, HUB_SLOTS, MAX_CONF_BPS, NO_QUOTE_PROPOSAL, SHARE_PRICED_IDS, TX_GAS_CAP, parseConfig } from "./bot/config.mjs";
+import { FRESH_SECONDS, HUB_SLOTS, MAX_CONF_BPS, TX_GAS_CAP, parseConfig } from "./bot/config.mjs";
 import { MAX_REVERTED_FILLS, MAX_REVERTED_REQUEST_FILLS, revertedFills } from "./bot/backoff.mjs";
 import { ABI, createChain, revertReason } from "./bot/chain.mjs";
 import { createHermes, priceKey } from "./bot/hermes.mjs";
 import * as M from "./bot/math.mjs";
 import { createNeeds } from "./bot/needs.mjs";
-import { createPythFor } from "./bot/pyth.mjs";
 import { TxTracker } from "./bot/nonce.mjs";
 import { createRequestFiller } from "./bot/requests.mjs";
 import { LOCAL_ROUTE, createRoutes, createVenues, localMarketOf, marketOf } from "./bot/routes.mjs";
 import { createSValues } from "./bot/svalues.mjs";
 import * as U from "./bot/units.mjs";
 
-const START_COOLDOWN = 86_400n; // a start of ours that nobody filled is not repeated for a day
 const NOT_ASKED = " (not asked of the restock: at its best price it cannot pay MIN_PROFIT_USD, RY-8)";
 const HERMES_MS = 5_000;
 const MAX_FILL_CHECKS = 8; // open auctions simulated per block, richest first (CF-7)
-const MAX_START_CHECKS = 4; // ready indexes whose start is simulated per round, richest first (RX-34)
+const MAX_START_CHECKS = 4; // auctions not open yet simulated per round, richest first (RX-34)
 const DAY = 86_400n;
 const INT256_MIN = -(2n ** 255n);
-// Pyth's tolerance grows by 2% over an auction's four hours. The keeper names its units as if the auction were this
-// many seconds younger, a tenth of a percent of tolerance, so a newer Pyth update that lands ahead of its fill, by a
-// hair off the prices it simulated, does not push a fill named at the very edge over it. A fill that reverts on
-// chain is a strike against its auction (XS-4), so a rival that could knock fills out this way would keep the keeper
-// off an auction for an hour: the margin is what makes that take a real move in prices, not a newer timestamp.
-const ORACLE_LAG = 720n;
 const ONCE = process.argv.includes("--once");
 const ONCE_HEAD_WAIT_MS = 60_000; // how long --once waits for a block it can read
 
@@ -95,8 +88,7 @@ const tokensOf = (short) => short.map((s) => s.token).join(", ");
 let subsidies = []; // {at, usd}: fills sent below zero profit, for SUBSIDY_BUDGET_USD's rolling day (RX-16)
 let startKeys = []; // route keys of the last start round, kept until the next (RX-34)
 
-const statics = new Map(); // index -> {tokens, ids, decimals, reader, pyth}: `ids` null where the keeper has no price id
-const started = new Map(); // index -> timestamp of a start of ours not yet filled
+const statics = new Map(); // index -> {tokens, ids, decimals}: `ids` null where the keeper has no price id
 const said = new Map(); // index -> the last reason logged, so a waiting index is not logged every block
 const worth = new Map(); // `index:proposal` -> {supply, tvl, block}: an open auction's index, valued every 25 blocks
 let setup;
@@ -115,11 +107,8 @@ function say(index, reason) {
 }
 
 /// What never changes about `index`: its tokens, each one's decimals, read from the token, and the Pyth id the keeper
-/// values it at, null for a coin outside its catalogue, which it leaves alone. Where the chain's catalogue is the
-/// factory's (`feedsFromFactory`, BNB Chain and Base), a token's id is its feed there, the very one its hubs check a
-/// fill against, and only a token's own price (`FeedKind.Token`) or an Ondo share's (`FeedKind.SharesOracle`, which
-/// bot/svalues.mjs turns into the token's at its sValue) counts: a vault's or a multiplier token's feed prices a share
-/// the bot cannot turn into the token's value, so such a leg is left alone (RX-2).
+/// values it at, from its own catalogue (bot/price-ids.mjs), null for a coin outside it, which it leaves alone. An Ondo
+/// leg whose id is its share's is valued at that share's price times its sValue (bot/svalues.mjs).
 async function staticsOf(index, blockNumber) {
   if (!statics.has(index)) {
     const tokens = await chain.read(index, ABI.hub, "componentTokens", [], blockNumber);
@@ -128,25 +117,8 @@ async function staticsOf(index, blockNumber) {
       blockNumber,
     );
     if (decimals.some((r) => r.status !== "success")) throw new Error("a decimals read failed");
-    let feeds = tokens.map(() => null);
-    if (cfg.chain.feedsFromFactory) {
-      const read = await chain.multicall(
-        tokens.map((t) => ({ address: cfg.factory, abi: ABI.factory, functionName: "priceFeedOf", args: [t] })),
-        blockNumber,
-      );
-      if (read.some((r) => r.status !== "success")) throw new Error("a price feed read failed");
-      feeds = read.map((r) => M.valuedFeedId(r.result, SHARE_PRICED_IDS));
-    }
-    const ids = tokens.map((t, i) => cfg.priceIds[t.toLowerCase()] ?? feeds[i]);
-    // On a factory with an oracle, the reader a fill's legs are valued through and Pyth's contract behind it: both
-    // immutable. Zero where the factory has none, and then no fill is checked against a price.
-    const reader = await chain.read(index, ABI.hub, "PRICES", [], blockNumber);
-    const checked = BigInt(reader) !== 0n;
-    const pyth = checked ? await chain.read(reader, ABI.prices, "PYTH", [], blockNumber) : null;
-    if (checked && pyth.toLowerCase() !== setup.pyth.toLowerCase()) {
-      throw new Error(`${index} is checked against Pyth at ${pyth}, not the ${setup.pyth} this keeper is set up for`);
-    }
-    statics.set(index, { tokens, ids, decimals: decimals.map((r) => Number(r.result)), reader: checked ? reader : null, pyth });
+    const ids = tokens.map((t) => cfg.priceIds[t.toLowerCase()] ?? null);
+    statics.set(index, { tokens, ids, decimals: decimals.map((r) => Number(r.result)) });
   }
   return statics.get(index);
 }
@@ -221,23 +193,20 @@ async function pricesOf(st, L, keepMask) {
   return (await svalues.legs(st, feeds, L)).map((leg) => (leg.shared ? null : leg.price));
 }
 
-/// What a fill on a factory with an oracle posts to Pyth and what Pyth's check will make of its legs: bot/pyth.mjs.
-const pythFor = createPythFor({ chain, hermes, factory: cfg.factory, abi: ABI, hermesMs: HERMES_MS, revertReason });
-
-/// The fill of `index` the keeper would send at block L: the units it names at its own prices to clear the bar at the
-/// earliest second it can land (`land(L).at`), and the settlement the hub previews for them; its deadline is
-/// `land(L).by`. `eta`, when given, is written into the hub for the call, to see
-/// an auction that is not open yet. `maxSupply` is the most shares the fill accepts: the supply now, plus the streaming
+/// The fill of `index` the keeper would send at block L: the units it names at its own prices to clear the bar and
+/// hold the proposal's quote at the earliest second it can land (`land(L).at`), and the settlement the hub previews for
+/// them; its deadline is `land(L).by`. `eta`, when given, is written into the hub for the call, to see an auction that
+/// is not open yet; with `posted` false no start has posted its quote yet, and the call carries one that refuses next
+/// to nothing (M.anyQuoteState). `maxSupply` is the most shares the fill accepts: the supply now, plus the streaming
 /// fee an accrual would mint by T, which leaves the settlement unchanged, plus SUPPLY_TOLERANCE_BPS (XS-4).
-async function preview(index, st, L, keepMask, eta) {
+async function preview(index, st, L, keepMask, eta, posted = true) {
   const { at: T, by: deadline } = land(L);
   const over = { block: { number: L.number + 1n, time: T } };
-  // A start of the keeper's posts no quote: the simulated auction is bound to no proposal's, an earlier one's or,
-  // on an index never started, the empty one zero would name.
   if (eta !== undefined) {
-    over.state = { [index]: { [HUB_SLOTS.eta]: eta, [HUB_SLOTS.keepMask]: keepMask, [HUB_SLOTS.quoteProposal]: NO_QUOTE_PROPOSAL } };
+    const quote = posted ? {} : M.anyQuoteState(st.tokens.length, HUB_SLOTS);
+    over.state = { [index]: { [HUB_SLOTS.eta]: eta, [HUB_SLOTS.keepMask]: keepMask, ...quote } };
   }
-  // The quote the owner or guardian posted with this proposal, if any: prices of theirs that a fill must also hold.
+  // The quote the owner or guardian posted with this proposal: prices of theirs that a fill must also hold.
   const [quotePrices, quoteTolerance] = await chain.call({ to: index, abi: ABI.hub, functionName: "rebalanceQuote", args: [] }, L.number, over);
   const quote = quotePrices.length ? { prices: quotePrices, tolerance: quoteTolerance } : null;
   const [units, weights, bar, prices] = await Promise.all([
@@ -247,44 +216,20 @@ async function preview(index, st, L, keepMask, eta) {
     pricesOf(st, L, keepMask),
   ]);
   if (bar === 0n) throw new Error("no auction is open at the next block");
-  // On a factory with an oracle the fill must also hold Pyth's check, at the tolerance of the auction's second, with
-  // each leg valued as the hub's reader values it once the fill's own update is posted. A leg the reader cannot
-  // value is left alone, as one the keeper cannot price is.
-  const pyth = await pythFor(st, L, over, prices.map((p) => p !== null));
-  let oracle = null;
-  if (pyth !== null) {
-    const opened = eta ?? (await chain.read(index, ABI.hub, "pendingRebalance", [], L.number))[0];
-    for (let i = 0; i < prices.length; i++) if (pyth.leaving[i] === null) prices[i] = null;
-    const elapsed = T - opened;
-    oracle = { leaving: pyth.leaving, arriving: pyth.arriving, elapsed: elapsed > ORACLE_LAG ? elapsed - ORACLE_LAG : 0n };
-  }
   // Dollars per raw unit: only their ratios decide the units named.
   const perUnit = prices.map((p, i) => (p ? M.priceUsd(p) / 10 ** st.decimals[i] : null));
-  const named = U.nameUnits({ units, weights, keepMask, prices: perUnit, bar, costBps: cfg.tradeCostBps, quote, oracle });
-  if (!named) {
-    const held = [quote ? "hold the quote" : null, oracle ? "hold Pyth's check" : null].filter(Boolean);
-    throw new Error(`no units the keeper can price clear the bar${held.length ? ` and ${held.join(" and ")}` : ""}`);
-  }
-  // The hub's own preview of those units. Where Pyth checks the fill, it is asked after the update the fill will
-  // post: asked alone it would meet whatever stale price Pyth's contract holds, and revert.
-  const at = { to: index, abi: ABI.hub, functionName: "previewRebalance", args: [named.newUnits] };
-  let previewed;
-  if (pyth?.post) {
-    const [posted, answer] = await chain.callAfter([pyth.post, at], L.number, over);
-    if (!posted.ok) throw new Error(`Pyth refused the update Hermes served: ${revertReason(posted.error)}`);
-    if (!answer.ok) throw answer.error;
-    previewed = answer.result;
-  } else {
-    previewed = await chain.call(at, L.number, over);
-  }
-  const [, gain, out, need] = previewed;
+  const named = U.nameUnits({ units, weights, keepMask, prices: perUnit, bar, costBps: cfg.tradeCostBps, quote });
+  if (!named) throw new Error(`no units the keeper can price clear the bar${quote ? " and hold the quote" : ""}`);
+  const [, gain, out, need] = await chain.call(
+    { to: index, abi: ABI.hub, functionName: "previewRebalance", args: [named.newUnits] },
+    L.number,
+    over,
+  );
   const moving = out.map((_, i) => i).filter((i) => out[i] > 0n || need[i] > 0n);
   const supply = await chain.read(index, ABI.hub, "totalSupply", [], L.number);
   const [feeShares] = await chain.call({ to: index, abi: ABI.hub, functionName: "pendingStreamingFee", args: [] }, L.number, over);
   const maxSupply = M.withTolerance(supply + feeShares, cfg.supplyToleranceBps);
-  // What the fill posts and pays Pyth, or nothing on a factory without an oracle.
-  const update = pyth?.post ? { updates: pyth.updates, fee: pyth.fee } : { updates: [], fee: 0n };
-  return { T, deadline, moving, newUnits: named.newUnits, bar, gain, priceOf: (i) => prices[i], over, out, in: need, maxSupply, update };
+  return { T, deadline, moving, newUnits: named.newUnits, bar, gain, priceOf: (i) => prices[i], over, out, in: need, maxSupply };
 }
 
 /// The routes, stock change and routed volume of a settlement, or `short` naming coins the executor can neither buy
@@ -350,7 +295,7 @@ async function legs(index, st, sim, maxIn, L, key) {
 /// Simulates the executor's fill of `sim` and prices it: profit after gas, and the transaction that would send it.
 async function priceFill(index, sim, leg, maxIn, L) {
   if (ethUsd === null) return { skip: "no price of the gas coin to value gas" };
-  // The executor's fill, floored at `floor`: it posts Pyth's update first, for the fee the call carries.
+  // The executor's fill, floored at `floor`.
   const fillOf = (floor) => [
     {
       index,
@@ -360,7 +305,6 @@ async function priceFill(index, sim, leg, maxIn, L) {
       maxSupply: sim.maxSupply,
       minUsdcDelta: floor,
       deadline: sim.deadline,
-      pythUpdate: sim.update.updates,
     },
   ];
   const args = fillOf(INT256_MIN);
@@ -368,7 +312,7 @@ async function priceFill(index, sim, leg, maxIn, L) {
   let inner;
   try {
     [usdcDelta, inner] = await chain.call(
-      { to: cfg.executor, abi: ABI.executor, functionName: "fill", args, value: sim.update.fee },
+      { to: cfg.executor, abi: ABI.executor, functionName: "fill", args },
       L.number,
       sim.over,
     );
@@ -380,9 +324,9 @@ async function priceFill(index, sim, leg, maxIn, L) {
   const gas = M.min(M.gasLimitFor(used), TX_GAS_CAP);
   const nextBase = M.nextBaseFee(L);
   if (nextBase + tip > feeCap) return { skip: `base fee ${M.weiToGwei(nextBase)} gwei above MAX_FEE_GWEI` };
-  // Pyth's fee is counted with the gas: both are the gas coin the fill spends, and so is Base's L1 data fee.
+  // Base's L1 data fee is counted with the gas: both are the gas coin the fill spends.
   const l1Fee = await chain.l1Fee(encodeFunctionData({ abi: ABI.executor, functionName: "fill", args }), L.number);
-  const gasUsd = M.fillCostUsd({ used, nextBase, tip, ethUsd, value: sim.update.fee, l1Fee });
+  const gasUsd = M.fillCostUsd({ used, nextBase, tip, ethUsd, l1Fee });
   const decimals = cfg.chain.usdcDecimals;
   const profit = M.profitUsd({ usdcDelta, inventoryUsd: leg.inventoryUsd, gasUsd, decimals });
   const bounds = {
@@ -399,7 +343,7 @@ async function priceFill(index, sim, leg, maxIn, L) {
   const tx = {
     to: cfg.executor,
     data,
-    value: sim.update.fee,
+    value: 0n,
     gas,
     maxFeePerGas: M.min(2n * nextBase + tip, feeCap),
     maxPriorityFeePerGas: tip,
@@ -520,14 +464,15 @@ async function evaluateFill(index, keepMask, proposal, L) {
 /// open now, or, with `keepMask`, the proposal waiting out its notice. Returns its settlement, the most it may ask of
 /// each coin and its legs, or null with the reason logged. What stock would serve, when that fill could pay
 /// MIN_PROFIT_USD (RY-8), goes on the board under `key`, the key its fill carries, so the need stands unbroken from
-/// before the start to the fill (RZ-3). A proposal's quote, if one was posted, is left out, as {mayPay} leaves it out.
+/// before the start to the fill (RZ-3). A proposal in its notice is held to the quote its start posted; one not
+/// started yet to a quote that refuses next to nothing, since its own is the owner's or guardian's to post.
 async function bestCase(index, key, source, L, keepMask = 0n) {
   const st = await staticsOf(index, L.number);
   let best;
   try {
-    best = await preview(index, st, L, keepMask, land(L).at - setup.duration);
+    best = await preview(index, st, L, keepMask, land(L).at - setup.duration, source === "notice");
   } catch (error) {
-    say(index, `${source === "start" ? "not starting" : "no restock ahead"}: ${revertReason(error)}`);
+    say(index, `no restock ahead: ${revertReason(error)}`);
     return null;
   }
   const maxIn = best.in.map((x) => M.withTolerance(x, cfg.supplyToleranceBps));
@@ -537,31 +482,12 @@ async function bestCase(index, key, source, L, keepMask = 0n) {
   return { best, maxIn, leg, pays };
 }
 
-/// Whether to start `index`: its auction, simulated at its last second, where the bar is lowest, must pay.
-async function evaluateStart(index, proposal, L) {
-  const seen = await bestCase(index, `${index}:${proposal + 1n}`, "start", L);
-  if (!seen) return;
-  const { best, maxIn, leg, pays } = seen;
-  if (leg.short.length) return say(index, `not starting: restock${pays ? "" : NOT_ASKED} ${tokensOf(leg.short)}`);
-  const priced = await priceFill(index, best, leg, maxIn, L);
-  if (priced.skip) return say(index, `not starting: ${priced.skip}`);
-  // The start is this bot's own transaction: its gas, at the limit it is sent with, comes off what the fill it opens
-  // would pay (RZ-14).
-  const startData = encodeFunctionData({ abi: ABI.hub, functionName: "startRebalance", args: [0n] });
-  const startUsd = M.fillCostUsd({ used: M.START_GAS_LIMIT, nextBase: M.nextBaseFee(L), tip, ethUsd, l1Fee: await chain.l1Fee(startData, L.number) });
-  const profit = priced.profit - startUsd;
-  if (profit < cfg.minProfitUsd) {
-    return say(index, `not starting: best case pays ${profit.toFixed(2)} USD after the start's ${startUsd.toFixed(2)}`);
-  }
-  return { index, profit, T: best.T };
-}
-
 /// The key a start check of `r` reports and searches routes under: its own proposal's in the notice, which the fill
 /// will carry, and otherwise the proposal a start would open.
 const stageKey = (r) => `${r.index}:${r.stage === "notice" ? r.proposal : r.proposal + 1n}`;
 
 /// The board's need for an auction that is not open yet (`r.stage`, {M.startStage}): a proposal in its notice, or the
-/// one a start could open within PRESTOCK_LEAD_SECONDS. Nothing is sent.
+/// one the owner or guardian may open now or within PRESTOCK_LEAD_SECONDS. Nothing is sent.
 async function prestock(r, L) {
   const seen = await bestCase(r.index, stageKey(r), r.stage, L, r.stage === "notice" ? r.keepMask : 0n);
   if (seen?.leg.short.length) say(r.index, `restock ahead of the auction${seen.pays ? "" : NOT_ASKED}: ${tokensOf(seen.leg.short)}`);
@@ -579,6 +505,10 @@ async function mayPay(index, st, L, keepMask, stocked, sim, best) {
   return M.settlementMarginUsd({ out: atBest.out, need: atBest.in, decimals: st.decimals, prices }) >= cfg.minProfitUsd;
 }
 
+/// The auctions not open yet whose fills the restock's board should hear of ahead: every index with supply whose
+/// proposal waits out its notice, or which the owner or guardian may start now or within PRESTOCK_LEAD_SECONDS
+/// ({M.startStage}), worth MIN_TVL_USD, the richest MAX_START_CHECKS of them. Only the owner or guardian starts a
+/// rebalance, with a quote of theirs: the keeper sends nothing here.
 async function startChecks(L, open) {
   const candidates = indexes.filter((i) => !open.has(i));
   if (candidates.length === 0) return;
@@ -595,77 +525,35 @@ async function startChecks(L, open) {
   );
   const T = land(L).at;
   const lead = BigInt(cfg.prestockLeadSeconds);
-  const ready = [];
-  const ahead = []; // auctions not open yet, whose needs go on the restock's board before they open
+  const ahead = [];
   for (let k = 0; k < candidates.length; k++) {
     const six = reads.slice(6 * k, 6 * k + 6);
     if (six.some((r) => r.status !== "success")) continue;
     const [can, supply, comps, proposal, pending, earliest] = six;
     if (supply.result === 0n) continue;
     const stage = M.startStage({ can: can.result, eta: pending.result[0], earliest: earliest.result, T, lead });
-    const r = { index: candidates[k], supply: supply.result, units: comps.result[1], proposal: proposal.result, keepMask: pending.result[1], stage };
-    if (stage === "ready") {
-      const since = started.get(candidates[k]);
-      if (since === undefined || L.timestamp - since >= START_COOLDOWN) ready.push(r);
-    } else if (stage !== null && cfg.needsFile) {
-      ahead.push(r);
+    if (stage !== null) {
+      ahead.push({ index: candidates[k], supply: supply.result, units: comps.result[1], proposal: proposal.result, keepMask: pending.result[1], stage });
     }
   }
-  if (ready.length === 0 && ahead.length === 0) return;
+  if (ahead.length === 0) return;
 
-  const readable = await withStatics([...ready, ...ahead], L, "no start check");
+  const readable = await withStatics(ahead, L, "no restock ahead");
   const ids = new Set();
   for (const r of readable) for (const id of statics.get(r.index).ids) if (id) ids.add(id);
   const latest = ids.size ? await hermes.latest([...ids], Date.now() + HERMES_MS) : new Map();
   const worthy = [];
-  const worthyAhead = [];
   for (const r of readable) {
     const st = statics.get(r.index);
     const tvl = M.tvlUsd({ supply: r.supply, units: r.units, decimals: st.decimals, prices: await pricesFrom(latest, st, L) });
-    if (tvl < cfg.minTvlUsd) {
-      if (r.stage === "ready") say(r.index, `not starting: worth ${tvl.toFixed(0)} USD, below MIN_TVL_USD`);
-      continue;
-    }
-    (r.stage === "ready" ? worthy : worthyAhead).push({ ...r, tvl });
+    if (tvl >= cfg.minTvlUsd) worthy.push({ ...r, tvl });
   }
-  // The richest few, simulated side by side, their routes kept until the next round, so the start checks cannot hold
-  // the main loop for blocks every 25 (RX-34). The auctions ahead get as many checks again.
+  // The richest few, simulated side by side, their routes kept until the next round, so these checks cannot hold
+  // the main loop for blocks every 25 (RX-34).
   const { chosen, rest } = M.startsToCheck(worthy, MAX_START_CHECKS);
-  for (const r of rest) say(r.index, `not starting this round: past the ${MAX_START_CHECKS} richest ready indexes`);
-  const early = M.startsToCheck(worthyAhead, MAX_START_CHECKS);
-  for (const r of early.rest) say(r.index, `no restock ahead this round: past the ${MAX_START_CHECKS} richest auctions ahead`);
-  startKeys = [...chosen, ...early.chosen].map(stageKey);
-  await Promise.all(early.chosen.map((r) => prestock(r, L).catch((error) => say(r.index, `restock-ahead check failed: ${revertReason(error)}`))));
-  const verdicts = await Promise.all(
-    chosen.map((r) => evaluateStart(r.index, r.proposal, L).catch((error) => say(r.index, `start check failed: ${revertReason(error)}`))),
-  );
-  const go = verdicts.filter(Boolean).sort((a, b) => b.profit - a.profit)[0];
-  if (!go) return;
-  // A start is a plain call: it reads no feed and takes no ether. It is checked at block L+1 with the limit it is sent
-  // with.
-  const data = encodeFunctionData({ abi: ABI.hub, functionName: "startRebalance", args: [0n] });
-  const nextBase = M.nextBaseFee(L);
-  if (nextBase + tip > feeCap) return;
-  const tx = {
-    to: go.index,
-    data,
-    value: 0n,
-    gas: M.START_GAS_LIMIT,
-    maxFeePerGas: M.min(2n * nextBase + tip, feeCap),
-    maxPriorityFeePerGas: tip,
-  };
-  if (!(await fitsItsGas(tx, L, { block: { number: L.number + 1n, time: go.T } }))) {
-    say(go.index, "not starting: the start would not run within its gas limit in the next block");
-    return;
-  }
-  // The start was priced for block L+1: once the head has moved on, the checks run again at the next block rather
-  // than START_EVERY_BLOCKS later.
-  if (await passed(L)) {
-    lastStartCheck = null;
-    return log(go.index, "block passed before sending; next block");
-  }
-  log(go.index, `starting: best case pays ${go.profit.toFixed(2)} USD`);
-  await tracker.send(tx, { label: `start ${go.index}`, targetBlock: Number(L.number + LAND_BLOCKS) });
+  for (const r of rest) say(r.index, `no restock ahead this round: past the ${MAX_START_CHECKS} richest auctions ahead`);
+  startKeys = chosen.map(stageKey);
+  await Promise.all(chosen.map((r) => prestock(r, L).catch((error) => say(r.index, `restock-ahead check failed: ${revertReason(error)}`))));
 }
 
 /// One block's work. Returns whether it looked at everything the needs board reports on: every open auction, the
@@ -677,11 +565,7 @@ async function onBlock(L) {
   if (done) {
     const [kind, index, proposal] = done.label.split(" ");
     const ok = done.receipt?.status === "success" && !done.replaced;
-    if (kind === "start" && ok) started.set(index, L.timestamp);
-    if (kind === "fill" && ok) {
-      started.delete(index);
-      said.delete(index);
-    }
+    if (kind === "fill" && ok) said.delete(index);
     // A fill mined past its own deadline reverted on it: no strike (RZ-15). When the block it was mined in cannot be
     // read, it counts as before.
     let late = false;
@@ -726,7 +610,7 @@ async function onBlock(L) {
   if (lastRefresh === null || L.number - lastRefresh >= START_EVERY_BLOCKS) await refresh(L);
 
   const T = land(L).at;
-  // With FILL_AUCTIONS off the bot neither fills nor starts an auction, so no auction is read as open.
+  // With FILL_AUCTIONS off the bot neither fills an auction nor stocks ahead of one, so no auction is read as open.
   const pending = cfg.fillAuctions
     ? await chain.multicall(
         indexes.flatMap((address) => [
@@ -774,7 +658,7 @@ async function onBlock(L) {
     else if (best.worst < 0) subsidies.push({ at: L.timestamp, usd: -best.worst });
     return false;
   }
-  if (cfg.fillAuctions && (lastStartCheck === null || L.number - lastStartCheck >= START_EVERY_BLOCKS)) {
+  if (cfg.fillAuctions && cfg.needsFile && (lastStartCheck === null || L.number - lastStartCheck >= START_EVERY_BLOCKS)) {
     lastStartCheck = L.number;
     await startChecks(L, open);
   }

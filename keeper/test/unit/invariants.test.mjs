@@ -51,7 +51,6 @@ function healthy(overrides = {}) {
     eta: 0n,
     keepMask: 0n,
     earliest: 9_500n,
-    restartAllowedAt: 0n,
     proposalCount: 3n,
     rebalanceNonce: 2n,
     lastRebalance: 1_000n,
@@ -115,16 +114,13 @@ test("storage that does not reproduce the views is a reader finding, and nothing
   }
 });
 
-test("the keep mask and the clock: I1 to I4", () => {
+test("the keep mask and the clock: I1 and I4", () => {
   const live = { eta: 9_500n + 7_200n, keepMask: 0n };
   assert.deepEqual(checkIndex(healthy(live)), [], "a proposal started at the interval's end");
   assert.deepEqual(codes(checkIndex(healthy({ keepMask: 1n }))), ["breach:keep-mask"], "a mask with no proposal");
   assert.deepEqual(codes(checkIndex(healthy({ ...live, keepMask: 0b100n }))), ["breach:keep-mask"], "past the components");
   assert.deepEqual(codes(checkIndex(healthy({ ...live, keepMask: 0b01n }))), ["breach:keep-mask"], "one left moving");
   assert.deepEqual(codes(checkIndex(healthy({ ...live, eta: live.eta - 1n }))), ["breach:clock"], "I1");
-  assert.deepEqual(codes(checkIndex(healthy({ ...live, restartAllowedAt: live.eta + 1n }))), ["breach:clock"], "I2");
-  assert.deepEqual(codes(checkIndex(healthy({ restartAllowedAt: 10_001n, earliest: 10_001n }))), ["breach:clock"], "I3");
-  assert.deepEqual(checkIndex(healthy({ restartAllowedAt: 10_001n })), [], "a cooldown alone");
   assert.deepEqual(codes(checkIndex(healthy({ rebalanceNonce: 4n }))), ["breach:counters"], "I4");
 });
 

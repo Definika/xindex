@@ -31,22 +31,26 @@ move only through the rebalance auction, under the checks every fill passes toda
   one basis point, and its units then shrink by at most a fifth a rebalance.
 - **Where it lives.** The pending change in the factory, and one function in the hub that only the factory calls, to
   write the weights. A change cannot apply while a rebalance is pending.
-- **How the units follow.** The next rebalance moves the units toward the new weights, under the bar and Pyth's check,
-  as any rebalance does. The math takes the weights as an input, so nothing in the units' check, its model, its
-  vectors or its proofs changes.
+- **How the units follow.** The next rebalance moves the units toward the new weights, under the bar and the quote
+  the owner or guardian posts with its start, as any rebalance does. The math takes the weights as an input, so
+  nothing in the units' check, its model, its vectors or its proofs changes.
 - **Why no weight of zero.** A coin at weight zero earns nothing in the units' check, whatever happens to its units, so
-  the units would no longer protect its value at all: only Pyth's price would, and a wrong price could hand the coin
-  away. That is the weakness a new coin has (below). At one basis point the units still guard the leg, as they guard
-  every small weight today.
-- **Only on a factory with an oracle.** A change of weights opens a distance between the units and the weights. On
-  units alone a creator could reweight sharply and take that distance through its own auction, the drain the design
-  rule "An index is created on its weights" closes at creation; Pyth's check bounds it to the tolerance per fill. A
-  factory without an oracle (Sepolia, tests) takes no proposal.
+  the units would no longer protect its value at all: only a price would, and no contract reads one. The roles' quote
+  can only refuse, and a wrong or loose one could hand the coin away. That is the weakness a new coin has (below).
+  At one basis point the units still guard the leg, as they guard every small weight today.
+- **On every factory.** A change of weights opens a distance between the units and the weights. On units alone a
+  creator could reweight sharply and take that distance by filling its own auction at the last second. It cannot:
+  only the owner or the guardian starts a rebalance, and every fill is held to their quote, which bounds what any fill
+  keeps to the quote's tolerance of what it trades, counted at the quote's prices fixed at the start, plus the
+  market's move since (CA-M5). Until 2026-12-09 only a factory with an oracle took a proposal
+  (`NoOracle`), Pyth's check being that bound then (`audits/retired/quoted-rebalance.md`).
 - **What it costs.** A change of weights opens a distance between the units and the weights, the gap the design rule
-  "A fair price needs a bidder" describes. Under Pyth's check a lone executor keeps at most the tolerance of what it
-  trades, up to 2% at the last second. A creator who proposes a large change and fills its own auction is bounded the
-  same way, and holders had the notice to leave. With the caps a large change takes several rebalances: a leg moves at
-  most a fifth down and double up per fill.
+  "A fair price needs a bidder" describes. Under the roles' quote a lone executor keeps at most the tolerance of what
+  it trades, counted at the quote's prices, which are fixed at the start: after the market moves, a fill can cost the
+  index the tolerance and that move on top (CA-M5). A creator who proposes a large change starts no auction of its own
+  and fills under the same quote as anyone, and holders had the notice to leave. With the caps a large change takes
+  several rebalances: a leg moves at most a fifth down and double up per fill. An index whose owner and guardian post
+  no quote keeps its old units, off its new weights, until they do.
 
 ## A coin the index does not hold (refused by the owner)
 
@@ -54,10 +58,11 @@ The units' check scores each leg by its change relative to what the index holds:
 coin starts at zero units, so it cannot be scored, and a fill that sells the index's coins to buy one lowers every
 other leg and so scores below the bar. A new coin can enter in one of two ways:
 
-1. **Pyth prices the entry.** For a coin the index does not yet hold, the fill's value check at Pyth's prices decides,
-   and the units' check judges the other legs alone. This is the one place a price would accept a trade rather than
-   only refuse one: an executor would keep up to the tolerance of the new coin's value against a correct price, and a
-   wrong price could let a fill take more. It breaks "A price can only refuse" for that leg.
+1. **A price prices the entry.** For a coin the index does not yet hold, the fill's value check at a price decides
+   (Pyth's, as the design stood on 2026-11-23; the roles' quote's since 2026-12-09), and the units' check judges the
+   other legs alone. This is the one place a price would accept a trade rather than only refuse one: an executor
+   would keep up to the tolerance of the new coin's value against a correct price, and a wrong price could let a fill
+   take more. It breaks the rule that a price can only refuse, for that leg.
 2. **No entry in the contracts.** A new coin means a new index, and holders move with one click in the app (below).
 
 The owner refused both on 2026-11-23: an index's coins are fixed at creation.
@@ -79,8 +84,8 @@ The owner refused both on 2026-11-23: an index's coins are fixed at creation.
 
 ## What was built (2026-11-23)
 
-- **The factory.** `proposeWeights(index, weights)` (`NotIndex`, `Unauthorized` for anyone but the creator, `NoOracle`,
-  `InvalidWeights`), `cancelWeights(index)` (`NoPendingWeights`), `executeWeights(index)` (`WeightsNotReady`,
+- **The factory.** `proposeWeights(index, weights)` (`NotIndex`, `Unauthorized` for anyone but the creator,
+  `InvalidWeights`, and `NoOracle` until 2026-12-09), `cancelWeights(index)` (`NoPendingWeights`), `executeWeights(index)` (`WeightsNotReady`,
   `WeightsExpired`), `pendingWeights(index)`, `weightsEta(index)`, `WEIGHTS_DELAY`, and the events `WeightsProposed`
   and `WeightsCancelled`.
 - **The hub.** `setWeights(weights)`, which only the factory calls (`NotFactory`), refuses a live rebalance, from its
@@ -90,11 +95,12 @@ The owner refused both on 2026-11-23: an index's coins are fixed at creation.
 - **The math, on its own.** With `setWeights` the factory's init code, which carries the hub's, reached 50,693 bytes,
   past EIP-3860's 49,152. `WeightedMath` is therefore deployed before the factory, which takes its address and
   refuses one without code (`NotAContract`); `DeployWeighted` deploys it, records its release hash
-  (`MATH_INITCODE_HASH`) and checks its code in `checkDeployment`. The factory's init code is 46,867 bytes, its
-  runtime 18,259 (6,317 under EIP-170), the hub's runtime 22,568 (2,008 under).
-- **Tests.** In `test/WeightedHub.oracle.t.sol`: a change applied after the notice and filled toward the new weights
-  under Pyth's check; who may propose and which weights are valid; a proposal replaced, cancelled by each role, and
-  expired; no change while a rebalance is pending, and one once its auction has ended; only the factory writes the weights; and a factory
-  without an oracle taking no proposal. Mutants CW1 to CW12, each killed.
+  (`MATH_INITCODE_HASH`) and checks its code in `checkDeployment`.
+- **Tests.** In `test/WeightedIndexFactory.weights.t.sol` since 2026-12-09 (`test/WeightedHub.oracle.t.sol` before,
+  deleted with Pyth's check): a change applied after the notice and filled toward the new weights under the roles'
+  quote; who may propose and which weights are valid; a proposal replaced, cancelled by each role, and expired; no
+  change while a rebalance is pending, and one once its auction has ended; only the factory writes the weights; and a
+  factory refusing a math without code. Mutants CW3 to CW12; CW1 and CW2, a proposal only on a factory with an oracle,
+  went with `NoOracle`.
 - **Not built.** The app: the pending change on the index's page, the creator's form to propose one, and the move to a
   successor index (above). A weight of zero and a new coin stay refused.

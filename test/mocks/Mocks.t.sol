@@ -25,7 +25,6 @@ import {MockWETH} from "./MockWETH.sol";
 import {MockPositionManager} from "./MockPositionManager.sol";
 import {INonfungiblePositionManager} from "../../script/interfaces/INonfungiblePositionManager.sol";
 import {MockMarket} from "./MockMarket.sol";
-import {MockPyth} from "./MockPyth.sol";
 import {WeightedIndexFactory} from "../../src/WeightedIndexFactory.sol";
 import {WeightedHub} from "../../src/WeightedHub.sol";
 import {IIndexHub} from "../../src/interfaces/IIndexHub.sol";
@@ -64,28 +63,6 @@ contract MocksTest is Test {
     // ---------------------------------------------------------------------
     // MockSwapRouter
     // ---------------------------------------------------------------------
-
-    /// @dev The mock Pyth answers a feed it was given, reverts on one it never heard of, and answers nothing at all
-    ///      while it is down, so a test can stand for a Pyth contract that has stopped.
-    function test_pyth_answersUntilItIsDown() public {
-        MockPyth pyth = new MockPyth();
-        bytes32 id = keccak256("feed");
-        assertFalse(pyth.priceFeedExists(id));
-        pyth.setPrice(id, 100, 1, -2, 1);
-        assertTrue(pyth.priceFeedExists(id));
-        assertEq(pyth.getPriceUnsafe(id).price, 100);
-        // a feed made known with no update yet has no price to give
-        bytes32 empty = keccak256("empty");
-        pyth.addFeed(empty);
-        assertTrue(pyth.priceFeedExists(empty));
-        vm.expectRevert(MockPyth.PriceFeedNotFound.selector);
-        pyth.getPriceUnsafe(empty);
-        pyth.setBroken(true);
-        vm.expectRevert("pyth is down");
-        pyth.getPriceUnsafe(id);
-        vm.expectRevert("pyth is down");
-        pyth.priceFeedExists(id);
-    }
 
     function test_router_quotesAreInverse() public view {
         // 3000 USDC -> 1 WETH, and 1 WETH costs 3000 USDC
@@ -783,8 +760,7 @@ contract MocksTest is Test {
     }
 
     function test_weightedExecutorV3_sellsBuysAndSettlesThroughARouter() public {
-        WeightedIndexFactory f =
-            new WeightedIndexFactory(address(this), address(0), address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory f = new WeightedIndexFactory(address(this), address(0), address(new WeightedMath()));
         f.setApprovedCreator(address(this), true);
         MockERC20 shrinking = new MockERC20("Shrinking", "SHR", 18);
         MockERC20 growing = new MockERC20("Growing", "GRO", 18);
@@ -832,8 +808,11 @@ contract MocksTest is Test {
         assertEq(executor.routeOf(address(growing)), _path(address(growing), address(usdc)));
         usdc.mint(address(executor), 100e6); // a float for what the fill does not pay for itself
 
-        vm.warp(idx.lastRebalance() + idx.MIN_REBALANCE_INTERVAL());
-        idx.startRebalance(0);
+        // The owner, this test, starts it with its quote of the same two prices, within a hundredth.
+        vm.warp(idx.earliestRebalance());
+        uint256[] memory quote = new uint256[](2);
+        (quote[0], quote[1]) = (2, 1);
+        idx.startRebalance(0, quote, 0.01e18);
         (uint256 eta,) = idx.pendingRebalance();
         vm.warp(eta + idx.AUCTION_DURATION() / 2);
         uint256[] memory next = new uint256[](2);

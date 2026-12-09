@@ -20,9 +20,6 @@ import {IAeroCLFactory} from "../../src/interfaces/IAeroCLFactory.sol";
 import {IAeroPoolFactory} from "../../src/interfaces/IAeroPoolFactory.sol";
 import {IXindexErrors} from "../../src/interfaces/IXindexErrors.sol";
 import {IWeightedHub} from "../../src/interfaces/IWeightedHub.sol";
-import {IPythPrices} from "../../src/interfaces/IPythPrices.sol";
-import {IPythReader} from "../../src/interfaces/IPythReader.sol";
-import {PriceFeeds} from "../../script/PriceFeeds.sol";
 import {PathKey} from "../../src/libraries/UniswapV4Types.sol";
 import {CheckToken} from "../../script/CheckToken.s.sol";
 import {ConfigureWeighted} from "../../script/ConfigureWeighted.s.sol";
@@ -85,9 +82,10 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     uint24 constant F500 = 500;
     uint24 constant F3000 = 3000;
 
-    /// @dev What a share of the test's three-coin index is worth at Pyth's prices, in dollars: about what 0.001 WETH,
-    ///      one AERO and one VIRTUAL a share came to, before creation was checked against the weights.
-    uint256 constant THREE_DOLLARS = 6;
+    // 0.001 WETH + 1 AERO + 1 VIRTUAL per share of the three-coin index
+    uint256 constant U_WETH = 1e15;
+    uint256 constant U_AERO = 1e18;
+    uint256 constant U_VIRTUAL = 1e18;
 
     address alice = makeAddr("alice");
 
@@ -250,13 +248,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     {
         DeployWeighted deployer = new DeployWeighted();
         (factory, zap, builder, requests) = deployer.deploy(
-            address(this),
-            address(new BaseGuardianSafe()),
-            address(0),
-            address(0),
-            address(0),
-            address(0),
-            address(this)
+            address(this), address(new BaseGuardianSafe()), address(0), address(0), address(0), address(this)
         );
         deployer.checkDeployment(factory, zap, builder, requests);
     }
@@ -275,50 +267,36 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         assertEq(requests.USDT(), B.USDT);
     }
 
-    /// @dev Lists `tokens` on `factory`, whose owner is this test, and on a factory with an oracle gives each the feed
-    ///      `script/PriceFeeds.sol` names for it, behind the same delay.
+    /// @dev Lists `tokens` on `factory`, whose owner is this test, behind the listing delay.
     function _list(WeightedIndexFactory factory, address[] memory tokens) internal {
-        bool priced = factory.PRICES() != address(0);
-        (address[] memory known, IPythPrices.PriceFeed[] memory feeds) = PriceFeeds.table(B.CHAIN_ID);
         for (uint256 i = 0; i < tokens.length; ++i) {
             factory.proposeListing(tokens[i]);
-            if (priced) factory.proposePriceFeed(tokens[i], PriceFeeds.find(tokens[i], known, feeds));
         }
         vm.warp(block.timestamp + factory.LISTING_DELAY());
         for (uint256 i = 0; i < tokens.length; ++i) {
             factory.executeListing(tokens[i]);
-            if (priced) factory.executePriceFeed(tokens[i]);
         }
     }
 
-    /// @dev Has Base's Pyth answer each of `tokens`' stored prices as if published at this block's time. Pyth is a pull
-    ///      oracle: a creator or a filler posts an update Pyth's keys signed, which a test cannot sign, so the tests
-    ///      that are not about prices date the stored price to their own clock. The tests of Pyth's check read the
-    ///      stored prices as they are, at the time they were published.
-    function _freshPrices(WeightedIndexFactory factory, address[] memory tokens) internal {
-        for (uint256 i = 0; i < tokens.length; ++i) {
-            bytes32 id = factory.priceFeedOf(tokens[i]).id;
-            IPythReader.Price memory p = IPythReader(B.PYTH).getPriceUnsafe(id);
-            p.publishTime = block.timestamp;
-            vm.mockCall(B.PYTH, abi.encodeCall(IPythReader.getPriceUnsafe, (id)), abi.encode(p));
-        }
-    }
-
-    /// @dev Specs of `tokens` at `weights`, `dollars` a share at Pyth's prices as `createIndex` reads them, so the index
-    ///      is created on its weights.
-    function _specsOnWeights(
-        WeightedIndexFactory factory,
-        address[] memory tokens,
-        uint256[] memory weights,
-        uint256 dollars
-    ) internal view returns (IWeightedIndexFactory.ComponentSpec[] memory specs) {
-        IPythPrices prices = IPythPrices(factory.PRICES());
+    /// @dev Specs of `tokens` at `weights` and `units`. No contract reads a price, so creation takes the units the
+    ///      creator names; these are near the weights at recent prices, which no test here needs exactly.
+    function _specs(address[] memory tokens, uint256[] memory weights, uint256[] memory units)
+        internal
+        pure
+        returns (IWeightedIndexFactory.ComponentSpec[] memory specs)
+    {
         specs = new IWeightedIndexFactory.ComponentSpec[](tokens.length);
         for (uint256 i = 0; i < tokens.length; ++i) {
-            uint256 value = prices.valueOf(tokens[i], false);
-            specs[i] = IWeightedIndexFactory.ComponentSpec({
-                token: tokens[i], weight: weights[i], units: dollars * 1e36 * weights[i] / 10_000 / value
-            });
+            specs[i] = IWeightedIndexFactory.ComponentSpec({token: tokens[i], weight: weights[i], units: units[i]});
+        }
+    }
+
+    /// @dev One unit of account per raw unit of every component: the owner's quote that refuses next to nothing,
+    ///      for the fills whose units the test names without a market.
+    function _anyQuote(uint256 n) internal pure returns (uint256[] memory prices) {
+        prices = new uint256[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            prices[i] = 1;
         }
     }
 
@@ -340,8 +318,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     function testFork_theBaseListMatchesTheChain() public {
         assertEq(new ConfigureWeighted().resolveList("base").length, B.COUNT);
         address[] memory list = _evmList();
-        WeightedIndexFactory factory =
-            new WeightedIndexFactory(address(this), address(0), address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory factory = new WeightedIndexFactory(address(this), address(0), address(new WeightedMath()));
         _list(factory, list);
         for (uint256 i = 0; i < list.length; ++i) {
             assertTrue(factory.isWhitelisted(list[i]));
@@ -394,21 +371,21 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     }
 
     /// @dev An index of every coin of the Base list this EVM can execute, on a deployment from the book, the coins
-    ///      weighted alike, $220 a share, created on its weights.
+    ///      weighted alike: a thousandth of a coin of 18 decimals a share, and 1e5 raw units of the Coinbase Wrapped
+    ///      coins, of 6 or 8.
     function _wholeListIndex() internal returns (WeightedHub index, address[] memory list) {
         (WeightedIndexFactory factory,,,) = _deploy();
         list = _evmList();
         uint256[] memory weights = new uint256[](list.length);
+        uint256[] memory units = new uint256[](list.length);
         for (uint256 i = 0; i < list.length; ++i) {
             // 22 coins: 455 for each of the first twelve and 454 for each other is 10,000.
             weights[i] = i < 12 ? 455 : 454;
+            units[i] = IERC20Metadata(list[i]).decimals() == 18 ? 1e15 : 1e5;
         }
         _list(factory, list);
-        _freshPrices(factory, list);
         factory.setApprovedCreator(address(this), true);
-        index = WeightedHub(
-            factory.createIndex("Base Twenty-Two", "BASE22", _specsOnWeights(factory, list, weights, 220), _params())
-        );
+        index = WeightedHub(factory.createIndex("Base Twenty-Two", "BASE22", _specs(list, weights, units), _params()));
     }
 
     /// @dev Issues `shares` of `index` to `to` from coins dealt to it. Returns what the index took of each.
@@ -460,7 +437,7 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
     ///      fills it from this test's own balance: every balance moves by exactly the previewed amount.
     function _rebalanceWithRealTransfers(WeightedHub index, address[] memory list) internal {
         vm.warp(index.earliestRebalance() + 1);
-        index.startRebalance(0);
+        index.startRebalance(0, _anyQuote(list.length), 1e18 - 1);
         uint256[] memory newUnits = index.recordedUnits();
         newUnits[0] = newUnits[0] * 9 / 10;
         for (uint256 i = 1; i < list.length; ++i) {
@@ -468,7 +445,6 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         }
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + 2 hours);
-        _freshPrices(WeightedIndexFactory(index.FACTORY()), list);
         uint256[] memory amountsOut;
         uint256[] memory amountsIn;
         {
@@ -497,20 +473,17 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         }
     }
 
-    /// @dev An index of WETH, AERO and VIRTUAL on `factory`, three coins Uniswap routes on Base, created on its weights.
+    /// @dev An index of WETH, AERO and VIRTUAL on `factory`, three coins Uniswap routes on Base.
     function _three(WeightedIndexFactory factory) internal returns (WeightedHub index) {
         address[] memory three = new address[](3);
         (three[0], three[1], three[2]) = (B.WETH, B.AERO, B.VIRTUAL);
         uint256[] memory weights = new uint256[](3);
         (weights[0], weights[1], weights[2]) = (3334, 3333, 3333);
+        uint256[] memory units = new uint256[](3);
+        (units[0], units[1], units[2]) = (U_WETH, U_AERO, U_VIRTUAL);
         _list(factory, three);
-        _freshPrices(factory, three);
         factory.setApprovedCreator(address(this), true);
-        index = WeightedHub(
-            factory.createIndex(
-                "Base Three", "BASE3", _specsOnWeights(factory, three, weights, THREE_DOLLARS), _params()
-            )
-        );
+        index = WeightedHub(factory.createIndex("Base Three", "BASE3", _specs(three, weights, units), _params()));
     }
 
     /// @dev `MintRequests` on Base's deployment in each of its two stablecoins, six decimals each: a mint request
@@ -672,8 +645,11 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         return abi.encodePacked(family, path);
     }
 
-    /// @dev A share of the Aero index, in dollars: enough that a share's cbBTC is more than its smallest holding.
-    uint256 constant AERO_THREE_DOLLARS = 300;
+    // 0.02 WETH + 0.0007 cbBTC + 0.02 cbETH per share of the Aero index, about $200: enough that a share's cbBTC is
+    // more than its smallest holding, and three shares within the zap test's $1,000.
+    uint256 constant U_AERO_WETH = 2e16;
+    uint256 constant U_AERO_CBBTC = 7e4;
+    uint256 constant U_AERO_CBETH = 2e16;
 
     /// @dev WETH, cbBTC and cbETH, the three of Base's list with Aero's deepest pools.
     function _aeroThree(WeightedIndexFactory factory) internal returns (WeightedHub index) {
@@ -681,14 +657,11 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         (three[0], three[1], three[2]) = (B.WETH, B.CBBTC, B.CBETH);
         uint256[] memory weights = new uint256[](3);
         (weights[0], weights[1], weights[2]) = (3334, 3333, 3333);
+        uint256[] memory units = new uint256[](3);
+        (units[0], units[1], units[2]) = (U_AERO_WETH, U_AERO_CBBTC, U_AERO_CBETH);
         _list(factory, three);
-        _freshPrices(factory, three);
         factory.setApprovedCreator(address(this), true);
-        index = WeightedHub(
-            factory.createIndex(
-                "Aero Three", "AERO3", _specsOnWeights(factory, three, weights, AERO_THREE_DOLLARS), _params()
-            )
-        );
+        index = WeightedHub(factory.createIndex("Aero Three", "AERO3", _specs(three, weights, units), _params()));
     }
 
     function _aeroMintLeg(bytes memory route) internal pure returns (IUniversalRouterSwaps.MintLeg memory) {
@@ -835,121 +808,5 @@ contract BaseAddressesForkTest is Test, IRebalanceExecutor {
         vm.stopPrank();
         (bool sent,) = address(zap).call{value: 1}("");
         assertFalse(sent, "the zap takes no ether");
-    }
-
-    // ---------------------------------------------------------------------
-    // Pyth's check, on Pyth's own contract
-    // ---------------------------------------------------------------------
-
-    /// @dev The publish time of the batch Pyth's contract on Base last stored cbXRP's coin's price in, at the fork's
-    ///      block: 1,795,197,594 at the pin, read, when cbDOGE's, cbLTC's and cbADA's were stored with it.
-    ///      Read from the fork, so a run near the head checks the batch stored there: the fill below runs ten seconds
-    ///      after it.
-    function _coinbaseBatch() internal view returns (uint256) {
-        return IPythReader(B.PYTH).getPriceUnsafe(PriceFeeds.feedOf(B.CHAIN_ID, B.CBXRP).id).publishTime;
-    }
-
-    /// @dev A deployment from the book checks its fills against Base's Pyth through `PythPrices`: an index of four
-    ///      Coinbase Wrapped coins, created 4% off its weights, within the 5% creation allows, fills on its weights at
-    ///      Pyth's stored prices, is
-    ///      refused a fill that keeps 3% of what it should bring in, at a tolerance of 1.5%, ten seconds after the
-    ///      batch, inside a fill's fifteen. The clock is moved back to the batch's time, since a filler posts its own
-    ///      update and the test cannot sign one: the contract, its proxy, its storage and its answer are Pyth's.
-    function testFork_aFillIsCheckedAgainstPythsOwnContract() public {
-        (WeightedIndexFactory factory,,,) = _deploy();
-        assertEq(IPythPrices(factory.PRICES()).PYTH(), B.PYTH, "the deployment reads the book's Pyth");
-        address[] memory coins = new address[](4);
-        (coins[0], coins[1], coins[2], coins[3]) = (B.CBXRP, B.CBDOGE, B.CBLTC, B.CBADA);
-        uint256 batch = _coinbaseBatch();
-        uint256 fill = batch + 10;
-        vm.warp(fill - 2 days - 7 days - 2 hours - 3 hours);
-        _list(factory, coins);
-
-        // Dollars per raw unit at 1e36, at Pyth's stored price: what the creator names the units from.
-        uint256[] memory market = new uint256[](4);
-        IWeightedIndexFactory.ComponentSpec[] memory specs = new IWeightedIndexFactory.ComponentSpec[](4);
-        for (uint256 i = 0; i < coins.length; ++i) {
-            IPythReader.Price memory p = IPythReader(B.PYTH).getPriceUnsafe(factory.priceFeedOf(coins[i]).id);
-            assertEq(p.publishTime, batch, "one batch");
-            uint8 decimals = IERC20Metadata(coins[i]).decimals();
-            market[i] = uint256(int256(p.price)) * 1e28 / 10 ** decimals;
-            // $26, $24, $25 and $25 a share, against weights of a quarter each.
-            uint256 dollars = i == 0 ? 26 : i == 1 ? 24 : 25;
-            specs[i] =
-                IWeightedIndexFactory.ComponentSpec({token: coins[i], weight: 2500, units: dollars * 1e36 / market[i]});
-        }
-        factory.setApprovedCreator(address(this), true);
-        WeightedHub index = WeightedHub(factory.createIndex("Coinbase Four", "CB4", specs, _params()));
-        _issueInKind(index, alice, 100e18);
-
-        vm.warp(index.earliestRebalance());
-        index.startRebalance(0);
-        (uint256 eta,) = index.pendingRebalance();
-        vm.warp(fill);
-        assertEq(fill - eta, 3 hours, "three quarters into the auction, a tolerance of 1.5%");
-
-        uint256[] memory fair = _onWeights(index, market);
-        uint256[] memory greedy = _keeping(index, fair, 300);
-        vm.expectPartialRevert(IWeightedHub.BelowOracleValue.selector);
-        index.previewRebalance(greedy);
-        for (uint256 i = 0; i < coins.length; ++i) {
-            deal(coins[i], address(this), 1e30);
-        }
-        uint256 before = gasleft();
-        index.executeRebalance(fair, "");
-        emit log_named_uint("a fill of four legs under Pyth's check, real Pyth", before - gasleft());
-        assertEq(index.recordedUnits(), fair);
-    }
-
-    /// @dev A fill sixteen seconds after the batch reads a price older than a fill's fifteen (HK-25).
-    function testFork_aStalePythPriceStopsAFill() public {
-        (WeightedIndexFactory factory,,,) = _deploy();
-        address[] memory coins = new address[](2);
-        (coins[0], coins[1]) = (B.CBXRP, B.CBDOGE);
-        uint256 batch = _coinbaseBatch();
-        vm.warp(batch + 16 - 2 days - 7 days - 2 hours - 3 hours);
-        _list(factory, coins);
-        uint256[] memory weights = new uint256[](2);
-        (weights[0], weights[1]) = (5000, 5000);
-        factory.setApprovedCreator(address(this), true);
-        // On its weights at the stored prices, $100 a share: the batch's time is still ahead of the clock here.
-        WeightedHub index = WeightedHub(
-            factory.createIndex("Coinbase Two", "CB2", _specsOnWeights(factory, coins, weights, 100), _params())
-        );
-        _issueInKind(index, alice, 10e18);
-        vm.warp(index.earliestRebalance());
-        index.startRebalance(0);
-        vm.warp(batch + 16);
-        uint256[] memory units = index.recordedUnits();
-        units[0] = units[0] * 9 / 10;
-        units[1] = units[1] * 12 / 10;
-        vm.expectRevert(abi.encodeWithSelector(IPythPrices.StalePrice.selector, coins[0], batch));
-        index.previewRebalance(units);
-    }
-
-    /// @dev The units that put `index` on its weights at `market` without changing its value there, each rounded up.
-    function _onWeights(WeightedHub index, uint256[] memory market) internal view returns (uint256[] memory units) {
-        units = index.recordedUnits();
-        uint256[] memory weights = index.componentWeights();
-        uint256 value = 0;
-        for (uint256 i = 0; i < units.length; ++i) {
-            value += units[i] * market[i];
-        }
-        for (uint256 i = 0; i < units.length; ++i) {
-            units[i] = (value * weights[i] + 1e4 * market[i] - 1) / (1e4 * market[i]);
-        }
-    }
-
-    /// @dev `fair` with each rising leg's increase cut by `cutBps`.
-    function _keeping(WeightedHub index, uint256[] memory fair, uint256 cutBps)
-        internal
-        view
-        returns (uint256[] memory units)
-    {
-        uint256[] memory current = index.recordedUnits();
-        units = new uint256[](fair.length);
-        for (uint256 i = 0; i < fair.length; ++i) {
-            units[i] = fair[i] > current[i] ? current[i] + (fair[i] - current[i]) * (1e4 - cutBps) / 1e4 : fair[i];
-        }
     }
 }

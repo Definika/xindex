@@ -9,9 +9,10 @@ share nothing, each holding its own chain's tokens
 [`docs/design/base.md`](docs/design/base.md)). A wallet the factory's
 owner approved creates an index of 2 to 200
 listed assets at weights it chooses, and anyone can mint, redeem and trade it. Each index is an ERC-20 fully backed in
-kind: minting deposits the basket and redeeming returns it. A permissionless auction brings an index back toward its
-weights. No mint, redeem or claim reads a price. A rebalance is judged on units first, and is then checked against
-Pyth's prices, a check that can only refuse a fill ([`docs/design/pyth-check.md`](docs/design/pyth-check.md)).
+kind: minting deposits the basket and redeeming returns it. An auction brings an index back toward its weights: only
+the factory's owner or guardian opens one, each start posting their quote, and anyone fills it. No contract reads a
+price. A rebalance is judged on units, and is then held to the quote's prices, a check that can only refuse a fill
+([`docs/design/rebalance.md`](docs/design/rebalance.md), section 10).
 
 ## How it works
 
@@ -19,9 +20,9 @@ Pyth's prices, a check that can only refuse a fill ([`docs/design/pyth-check.md`
   name, symbol, components and weights, and issues its first shares in the same call: creating an index is buying
   it. The basket is pulled from the creator, who approved the index's address, which `predictIndexAddress` gives,
   before it existed. `createIndex` creates one with no shares, for an index too wide for one transaction (the two
-  together fit up to about 125 components). Either way each component's units must lie within 5% of its weight at
-  Pyth's prices (`OffWeights`), so an index starts on its weights. Only a wallet the factory's owner approved can
-  create (`setApprovedCreator`). The components never change; the weights change only when the index's creator
+  together fit up to about 125 components). No contract compares a creation's units with its weights: that would
+  need a price. Only a wallet the factory's owner approved can create (`setApprovedCreator`), and the team creates on
+  the weights, at the app's prices. The components never change; the weights change only when the index's creator
   proposes new ones and 7 days pass (`proposeWeights`), and the units follow at the next rebalance. A partner takes
   over an index by its creator role, which moves to any account.
 - **Mint and redeem.** `issue` takes each component in proportion to the shares minted, and `redeem` burns shares and
@@ -35,17 +36,17 @@ Pyth's prices, a check that can only refuse a fill ([`docs/design/pyth-check.md`
   factory's creation fee, zero until the owner sets one, which an approved creator pays when it creates an index.
   `BasketBuilder` does the same over several transactions for baskets too wide for one. `MintRequests` holds limit
   orders anyone can fill.
-- **Rebalance.** Once an index's interval (7 to 91 days) has passed, anyone can start a rebalance. After 2 hours of
-  notice, a 4-hour auction lets any contract settle it. The executor names the units each component is to have, and
-  the index accepts them only if their weighted gain clears a bar that halves every twelve minutes. The bar falls
-  until some executor finds the trade worth making. One fill takes at most 20% of a component and at most doubles
-  one, and never lowers the weighted product of the units, a constant-weight pool's invariant. A fill the units
-  accept must then bring in, at Pyth's prices of the last fifteen seconds, at least what it takes less a tolerance that rises
-  from nothing to 2% over the auction: so an executor bidding alone keeps at most 2% of what it trades, and
-  competition, filling earlier, returns the rest. The executor posts Pyth's update itself. The owner or guardian may
-  also start a rebalance with a quote, their own prices and a tolerance, which likewise can only refuse a fill; and
-  either may start again a week after any fill, so a fill that traded next to nothing does not hold an index off
-  its weights for its whole interval.
+- **Rebalance.** Only the factory's owner or guardian starts a rebalance, and every start posts their quote: a price
+  of theirs for each component, fixed for that proposal, and a tolerance (`startRebalance(keepMask, prices,
+  tolerance)`). An index's first start waits its own interval (7 to 91 days) from its creation, and every later one a
+  week from the last fill. After 2 hours of notice, a 4-hour auction lets any contract settle it. The executor names
+  the units each component is to have, and the index accepts them only if their weighted gain clears a bar that halves
+  every twelve minutes. The bar falls until some executor finds the trade worth making. One fill takes at most 20% of
+  a component and at most doubles one, and never lowers the weighted product of the units, a constant-weight pool's
+  invariant. A fill the units accept must then bring in, at the quote's prices, at least what it takes less the
+  tolerance: so an executor bidding alone keeps at most the tolerance of what it trades, counted at prices fixed at
+  the start, and the market's move since the start on top. Competition, filling earlier, returns the rest. An index
+  whose owner and guardian post no quote does not rebalance; holders mint and redeem throughout.
 - **Fees.** Creator and platform fees on mint and redeem, and an optional streaming fee, all paid in new shares. No fee
   moves a component.
 
@@ -56,8 +57,8 @@ Pyth's prices, a check that can only refuse a fill ([`docs/design/pyth-check.md`
                                                │ (2-day delay), guardian,             │ issue / redeem in kind
                                                │ registry                             │ redeemSkipping / claim
                                                                                       │
-   anyone ── startRebalance(keepMask) ──────────────────────────────────────────────► │ 2 hours of notice
-   executor ── executeRebalance(newUnits, data) ────────────────────────────────────► │ gain ≥ bar(t), Pyth's check, callback
+   owner or guardian ── startRebalance(keepMask, prices, tolerance) ────────────────► │ 2 hours of notice
+   executor ── executeRebalance(newUnits, data) ────────────────────────────────────► │ gain ≥ bar(t), the quote, callback
                                                                                       │
    user ── mintWithToken(USDC) ──► IndexZap ── exactOutput swaps ──► Universal Router ─► V3 / V4
         ◄─ burnToToken(USDT)  ───     │      ◄─ exactInput swaps  ──                  │
@@ -72,16 +73,18 @@ Pyth's prices, a check that can only refuse a fill ([`docs/design/pyth-check.md`
 - No upgrades, no pause of redemptions, and no admin access to funds, to shares, or to an index's components. The
   one brake: the owner or guardian can pause the minting of new shares, on one index or on all, and only the owner
   lifts it. Redeeming, claims, transfers and rebalances never read it.
-- No mint, redeem or claim reads a price, so no feed can block an exit or misprice a mint. A rebalance is judged on
-  units first: on its weights an index cannot lose value to a fill, and off them a fill can take at most the
-  index's distance from its weights. Pyth's check then caps what a lone executor keeps at 2% of what it trades.
-  Pyth can only refuse: prices that are stale or missing stop fills, and prices that are wrong or hostile can do no
-  more than let through a fill the units already accept. So if Pyth fails, rebalancing stops or falls back to the
-  units' bound, and holders redeem throughout.
+- No contract reads a price, so no feed can block an exit, misprice a mint or set the terms of a rebalance. A
+  rebalance is judged on units first: on its weights an index cannot lose value to a fill, and off them a fill can
+  take at most the index's distance from its weights. The quote the owner or guardian posts with each start then caps
+  what a lone executor keeps at the tolerance of what it trades, counted at the quote's prices, which are fixed at the
+  start, so a fill can cost the tolerance plus the market's move since (CA-M5). A quote can only refuse: one
+  that is wrong, stale or hostile can stop its own proposal from filling and can let through no fill the units
+  refuse. If the roles post no quote, the index does not rebalance, and holders redeem throughout.
 - The owner, a Safe that needs at least 3 signatures, lists assets behind a 2-day delay, approves which wallets may
   create an index and sets fees for new indexes. The approval is read at creation only: it reaches no existing index.
-- The guardian can cancel a rebalance or route one around a frozen asset. It moves no funds, and the owner can replace
-  it through a 7-day delay it cannot block.
+- The owner and the guardian start every rebalance, each with their quote. The guardian can also cancel a rebalance
+  or route one around a frozen asset. It moves no funds, and the owner can replace it through a 7-day delay it cannot
+  block.
 
 Every index holds, for each component `i`, at all times:
 
@@ -96,11 +99,10 @@ token_i.balanceOf(index) >= floor(totalSupply × units_i × scale / 1e36) + tota
 | [`WeightedIndexFactory`](src/WeightedIndexFactory.sol) | Lists assets, creates indexes, and holds the registry and the fee policy. |
 | [`WeightedHub`](src/WeightedHub.sol) | The index token: issue, redeem, claims, fees and rebalancing. |
 | [`WeightedMath`](src/WeightedMath.sol) | The rebalance settlement's arithmetic, shared by every index. |
-| [`PythPrices`](src/PythPrices.sol) | Values a fill's legs at Pyth's prices, for the check that can only refuse. |
 | [`IndexZap`](src/IndexZap.sol) | Mints with USDC or USDT and burns to USDC or USDT in one transaction. |
 | [`BasketBuilder`](src/BasketBuilder.sol) | The same over several transactions, for baskets of any size. |
 | [`MintRequests`](src/MintRequests.sol) | Limit orders in USDC or USDT, escrowed until filled, cancelled or expired. |
-| [`KeeperExecutor`](keeper/src/KeeperExecutor.sol) | The keeper bot's executor. It starts and fills auctions and holds no role. |
+| [`KeeperExecutor`](keeper/src/KeeperExecutor.sol) | The keeper bot's executor. It fills the auctions the owner and guardian start, and holds no role. |
 
 ## Deployments
 
@@ -123,7 +125,8 @@ runs on Base's own node); it follows the same audit.
 | BasketBuilder | [`0xcf422f4C9acCeF6284C416Fbe31926db909BA398`](https://sepolia.etherscan.io/address/0xcf422f4C9acCeF6284C416Fbe31926db909BA398) |
 | MintRequests | [`0x3A295af2E384FA7cdeF76651963357Bf050e994D`](https://sepolia.etherscan.io/address/0x3A295af2E384FA7cdeF76651963357Bf050e994D) |
 
-Sepolia runs the oracle-free build of `5b7635f`, which has no Pyth check; this branch's build is not deployed there.
+Sepolia runs the oracle-free build of `5b7635f`, where anyone may start a rebalance without a quote; this branch's
+build, where every start is the owner's or guardian's and quoted, is not deployed there.
 The test tokens, the owner and guardian, and how to use them are in [docs/deployment.md](docs/deployment.md).
 
 ## Getting started

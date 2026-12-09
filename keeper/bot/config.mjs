@@ -1,7 +1,7 @@
 // The keeper's settings, read from the environment and checked before anything runs. No dependencies, so the unit
 // tests run without `npm install`.
 
-import { MAINNET_PRICE_IDS } from "./price-ids.mjs";
+import { BASE_PRICE_IDS, BNB_PRICE_IDS, MAINNET_PRICE_IDS } from "./price-ids.mjs";
 
 const WETH_ID = "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace";
 /// BNB/USD, the gas coin's price on BNB Chain (script/PythIds.sol `BNB`).
@@ -9,10 +9,8 @@ const BNB_ID = "0x2f95862b045670cd22bee3114c39763a4a08beeb663b145d283c31d7d1101c
 
 /// The chains the keeper runs on, by chain id (`CHAIN_ID`): the addresses it trades through on each, and the keeper's
 /// own price source there. `pyth` is Pyth's contract, which the keeper asks to confirm that a price Hermes served is
-/// the signed one (RX-9, RY-7), and through which its executor posts the update a fill on a factory with an oracle
-/// carries. `priceIds` maps each coin the keeper can value to its Pyth id, a coin without an entry being one it leaves
-/// alone; with `feedsFromFactory` the ids are instead each token's feed as the factory records it (`priceFeedOf`),
-/// the very feed its hubs check a fill against. Each entry also says:
+/// the signed one (RX-9, RY-7); no protocol contract reads it. `priceIds` maps each coin the keeper can value to its
+/// Pyth id (bot/price-ids.mjs), a coin without an entry being one it leaves alone. Each entry also says:
 /// - `usdcDecimals`: the float's decimals (USDC's six, eighteen for BNB Chain's Binance-Peg USDC);
 /// - `ethPriceId`: the gas coin's Pyth id (ETH's, BNB's on BNB Chain), at which gas is valued;
 /// - `blockMs`, `fillWindowSeconds`: how often a block comes, and how long a fill sent now may take to land, past
@@ -48,7 +46,6 @@ export const CHAINS = Object.freeze({
     ethPriceId: WETH_ID,
     pyth: "0x4305FB66699C3B2702D4d05CF36551390A4c69C6",
     priceIds: MAINNET_PRICE_IDS,
-    feedsFromFactory: false,
     usdcDecimals: 6,
     blockMs: 12_000,
     fillWindowSeconds: 12,
@@ -83,7 +80,6 @@ export const CHAINS = Object.freeze({
       "0xc02f993785fc45cf48bf61c24dcbb11f9085a4e4": "0x8ac0c70fff57e9aefdf5edf44b51d62c2d433653cbb2cf5cc06bb115af04d221", // tLINK
       "0xc34fe6c23897ae506368cf3acb0db96d6d63bf85": "0x78d185a741d07edb3412b09008b7c5cfb9bbbd7d568bf00ba737b456ba171501", // tUNI
     }),
-    feedsFromFactory: false,
     usdcDecimals: 6,
     blockMs: 12_000,
     fillWindowSeconds: 12,
@@ -109,8 +105,7 @@ export const CHAINS = Object.freeze({
     tokenBridge: "0xB6F6D86a8f9879A9c87f643768d9efc38c1Da6E7",
     ethPriceId: BNB_ID,
     pyth: "0x4D7E825f80bDf85e913E0DD2A2D54927e9dE1594",
-    priceIds: Object.freeze({}),
-    feedsFromFactory: true,
+    priceIds: BNB_PRICE_IDS,
     usdcDecimals: 18,
     blockMs: 450,
     fillWindowSeconds: 3,
@@ -143,8 +138,7 @@ export const CHAINS = Object.freeze({
     tokenBridge: "0x8d2de8d2f73F1F4cAB472AC9A881C9b123C79627",
     ethPriceId: WETH_ID,
     pyth: "0x8250f4aF4B972684F7b336503E2D6dFeDeB1487a",
-    priceIds: Object.freeze({}),
-    feedsFromFactory: true,
+    priceIds: BASE_PRICE_IDS,
     usdcDecimals: 6,
     blockMs: 200,
     fillWindowSeconds: 3,
@@ -169,19 +163,20 @@ export const CHAINS = Object.freeze({
 /// Ethereum's entry, which the restock service, mainnet-only, uses throughout.
 export const MAINNET = CHAINS[1];
 
-/// WeightedHub's storage slots for the pending auction (`forge inspect WeightedHub storageLayout`), which the start
-/// check overrides to simulate an auction before opening one; `quoteProposal` is set to {NO_QUOTE_PROPOSAL} there,
-/// since a start of the keeper's posts no quote and a past proposal's must not bind the simulation. The keeper
-/// verifies them at startup, and `test_XS8_theBotsHubSlotsAreTheHubs` (keeper/test/KeeperExecutor.t.sol) pins them
-/// against a real hub.
-export const HUB_SLOTS = Object.freeze({ eta: 6n, keepMask: 7n, quoteProposal: 14n });
-
-/// What the start check writes into the hub's `quoteProposal` slot: a proposal id no index reaches, so the simulated
-/// auction carries no quote. The hub holds a fill to a quote when that slot equals `proposalCount`, and the
-/// simulation opens an auction without counting a proposal, so zero, the slot's own empty value, named the proposal
-/// of an index never started: every first start then simulated as quoted at no prices and failed with Panic(50).
-/// `test_theBotsNoQuoteValueBindsNoProposal` pins it.
-export const NO_QUOTE_PROPOSAL = 2n ** 256n - 1n;
+/// WeightedHub's storage slots for the pending auction (`forge inspect WeightedHub storageLayout`), which the bot
+/// overrides to simulate an auction before it opens: `eta` and `keepMask`, and the quote every start posts, which binds
+/// every fill of the auction it opened. An auction no start has opened yet has no quote of its own, and the slots hold
+/// the last one's, or none on an index never started, where the hub's read of it fails with Panic(50); so the bot
+/// writes a quote there that refuses next to nothing (M.anyQuoteState): `_quote`'s length at `quote`, its prices from
+/// `quoteData`, keccak256 of that slot, and `quoteTolerance`. The keeper verifies them at startup, and
+/// `test_XS8_theBotsHubSlotsAreTheHubs` (keeper/test/KeeperExecutor.t.sol) pins them against a real hub.
+export const HUB_SLOTS = Object.freeze({
+  eta: 6n,
+  keepMask: 7n,
+  quote: 11n,
+  quoteData: 0x0175b7a638427703f0dbe7bb9bbf987a2551717b34e79f33b5b1008d1fa01db9n,
+  quoteTolerance: 12n,
+});
 
 /// WeightedHub's slots for the recorded units and scale, which no view returns: `components()` reports units at the
 /// scale an accrual now would leave. The invariant checker (invariants.mjs) reads them to evaluate the backing

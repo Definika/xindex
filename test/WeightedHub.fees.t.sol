@@ -556,22 +556,23 @@ contract WeightedHubFeesTest is WeightedTest {
         vm.warp(monthly.lastRebalance() + 7 days);
         assertTrue(index.canStartRebalance(), "the weekly index is ready");
         assertFalse(monthly.canStartRebalance(), "the monthly one is not");
-        vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest));
-        monthly.startRebalance(0);
+        _startRebalanceExpecting(
+            abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), owner, monthly, 0
+        );
         // Nothing has filled this index yet, so the owner and guardian wait out its interval as anyone does: their
         // week's restart is for an index a fill closed (`test_theOwnerOrGuardianRestartsAWeekAfterAnyFill`).
         address[2] memory roles = [owner, guardian];
         for (uint256 i = 0; i < roles.length; ++i) {
-            vm.prank(roles[i]);
-            vm.expectRevert(abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest));
-            monthly.startRebalance(0);
+            _startRebalanceExpecting(
+                abi.encodeWithSelector(IWeightedHub.RebalanceTooSoon.selector, earliest), roles[i], monthly, 0
+            );
         }
 
         vm.warp(earliest - 1);
         assertFalse(monthly.canStartRebalance());
         vm.warp(earliest);
         assertTrue(monthly.canStartRebalance());
-        monthly.startRebalance(0);
+        _startRebalance(monthly, 0);
         (uint256 eta,) = monthly.pendingRebalance();
         assertEq(eta, earliest + monthly.REBALANCE_DELAY());
     }
@@ -833,7 +834,7 @@ contract WeightedHubFeesTest is WeightedTest {
     ///      halved ten times.
     function _openMidAuction(WeightedHub idx) internal {
         vm.warp(idx.lastRebalance() + 7 days);
-        idx.startRebalance(0);
+        _startRebalance(idx, 0);
         (uint256 eta,) = idx.pendingRebalance();
         vm.warp(eta + idx.AUCTION_DURATION() / 2);
     }
@@ -1004,7 +1005,7 @@ contract WeightedHubFeesTest is WeightedTest {
         _issueWith(idx, alice, 1e24, address(0));
         vm.warp(idx.lastRebalance() + 7 days);
         if (keepMask != 0) vm.prank(guardian);
-        idx.startRebalance(keepMask);
+        _startRebalance(idx, keepMask);
         (uint256 eta,) = idx.pendingRebalance();
         vm.warp(eta + idx.AUCTION_DURATION() / 2);
     }

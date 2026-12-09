@@ -592,19 +592,6 @@ library MainnetAddresses {
     /// @dev Uniswap V3's factory, where `CheckToken` looks up a token's pools to record its depth before a listing. No
     ///      contract reads it. Its runtime code hash is pinned by `test/fork/MainnetAddresses.fork.t.sol`.
     address internal constant UNISWAP_V3_FACTORY = 0x1F98431c8aD98523631AE4a59f267346ea31F984;
-    /// @dev Pyth's price contract, a proxy, through which the factory's `PythPrices` reads the price a fill is checked
-    ///      against. A filler posts a fresh update to it in its own transaction. Read
-    ///      on chain that day: it answers `priceFeedExists` for ETH/USD, and `DeployChecks` resolves it as it does the
-    ///      router.
-    address internal constant PYTH = 0x4305FB66699C3B2702D4d05CF36551390A4c69C6;
-    /// @dev Ondo's `SyntheticSharesOracle`, which holds each Ondo token's sValue, the shares of its stock one token
-    ///      stands for: the factory's `PythPrices` values a leg of feed kind `SharesOracle` at its share's Pyth price
-    ///      times that sValue, once settled. Named in Ondo's documentation; verified
-    ///      source, not a proxy, the same code on Ethereum and BNB Chain, its runtime code hash pinned by the fork
-    ///      suite. Its admin role adds and removes assets and schedules corporate actions; its setter raises an
-    ///      sValue within each asset's allowed drift. It holds 10 of the list's 353 Ondo tokens, so the others value
-    ///      nothing until Ondo adds them.
-    address internal constant ONDO_SHARES_ORACLE = 0x9BC39DB6fbB44B91a48b8D5A6C208B82B1741bE6;
 
     // ---------------------------------------------------------------------
     // Bridges. No contract calls one; the app and the fillers do.

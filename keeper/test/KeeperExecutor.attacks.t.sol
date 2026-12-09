@@ -168,8 +168,7 @@ contract KeeperExecutorAttacksTest is WeightedTest {
     /// @dev Opens the index's auction, halfway through, and returns the fill at the market's prices.
     function _auction() internal returns (KeeperExecutor.AuctionFill memory) {
         vm.warp(index.lastRebalance() + index.MIN_REBALANCE_INTERVAL());
-        vm.prank(stranger);
-        index.startRebalance(0);
+        _startRebalance(index, 0);
         (uint256 eta,) = index.pendingRebalance();
         vm.warp(eta + 2 hours);
         return KeeperExecutor.AuctionFill({
@@ -179,8 +178,7 @@ contract KeeperExecutorAttacksTest is WeightedTest {
             maxAmountsIn: new uint256[](0),
             maxSupply: type(uint256).max,
             minUsdcDelta: type(int256).min,
-            deadline: block.timestamp,
-            pythUpdate: new bytes[](0)
+            deadline: block.timestamp
         });
     }
 

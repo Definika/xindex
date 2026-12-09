@@ -10,11 +10,6 @@ import {DeployWeighted} from "../../script/DeployWeighted.s.sol";
 import {DeployChecks} from "../../script/DeployChecks.sol";
 import {MainnetAddresses as M} from "../../script/MainnetAddresses.sol";
 import {ForkAddresses as A} from "./ForkAddresses.sol";
-import {PriceFeeds} from "../../script/PriceFeeds.sol";
-import {IPythPrices} from "../../src/interfaces/IPythPrices.sol";
-import {IPythReader} from "../../src/interfaces/IPythReader.sol";
-import {ISyntheticSharesOracle} from "../../src/interfaces/ISyntheticSharesOracle.sol";
-import {OndoSValues} from "./OndoSValues.sol";
 
 interface IRouterImmutables {
     function poolManager() external view returns (address);
@@ -517,8 +512,7 @@ contract MainnetAddressesForkTest is Test {
     /// @dev Every entry, as the listing script builds it, listed on a fresh factory, which records each token's
     ///      on-chain decimals.
     function _listOnAFreshFactory(address[] memory list) internal {
-        WeightedIndexFactory factory =
-            new WeightedIndexFactory(address(this), address(0), address(0), address(new WeightedMath()), address(0));
+        WeightedIndexFactory factory = new WeightedIndexFactory(address(this), address(0), address(new WeightedMath()));
         for (uint256 i = 0; i < list.length; ++i) {
             factory.proposeListing(list[i]);
         }
@@ -567,48 +561,5 @@ contract MainnetAddressesForkTest is Test {
             assertEq(list[i], four[i]);
         }
         _listOnAFreshFactory(list);
-    }
-
-    /// @dev The book's Pyth is Pyth's contract on Ethereum: it knows ETH/USD, and a factory built on it values WETH at
-    ///      the price it stores, its confidence leaning against the executor, while that price is no older than a
-    ///      fill's `MAX_PRICE_AGE`, fifteen seconds, and refuses it after. The clock is moved to the stored price's publish time: on Ethereum a price is
-    ///      stored only when someone pays to post it, a filler in its own transaction.
-    function testFork_aFactoryOnTheBooksPythValuesAtItsStoredPrice() public {
-        IPythPrices.PriceFeed memory feed = PriceFeeds.feedOf(1, M.WETH);
-        assertTrue(IPythReader(M.PYTH).priceFeedExists(feed.id), "Pyth's contract knows ETH/USD");
-        IPythReader.Price memory p = IPythReader(M.PYTH).getPriceUnsafe(feed.id);
-        WeightedIndexFactory factory =
-            new WeightedIndexFactory(address(this), address(0), M.PYTH, address(new WeightedMath()), address(0));
-        factory.proposeListing(M.WETH);
-        factory.proposePriceFeed(M.WETH, feed);
-        vm.warp(block.timestamp + factory.LISTING_DELAY());
-        factory.executeListing(M.WETH);
-        factory.executePriceFeed(M.WETH);
-
-        IPythPrices prices = IPythPrices(factory.PRICES());
-        vm.warp(p.publishTime + prices.MAX_PRICE_AGE());
-        uint256 price = uint256(int256(p.price));
-        assertEq(prices.valueOf(M.WETH, true), (price + p.conf) * 1e28 / 1e18, "leaving: up by the confidence");
-        assertEq(prices.valueOf(M.WETH, false), (price - p.conf) * 1e28 / 1e18, "arriving: down by it");
-        vm.warp(p.publishTime + prices.MAX_PRICE_AGE() + 1);
-        vm.expectRevert(abi.encodeWithSelector(IPythPrices.StalePrice.selector, M.WETH, p.publishTime));
-        prices.valueOf(M.WETH, true);
-    }
-
-    /// @dev Ondo's oracle in the book is Ondo's verified build, a deployment from the book hands it to its reader, and
-    ///      that reader values each Ondo leg the oracle holds, settled, at its share's price times its sValue, and
-    ///      refuses every other by name. Ethereum's oracle holds 10 of the 353 Ondo
-    ///      tokens: the rest are refused until Ondo adds them.
-    function testFork_ondoLegsAreValuedAtTheirShareTimesOndosSValue() public {
-        assertEq(M.ONDO_SHARES_ORACLE.codehash, OndoSValues.CODEHASH, "Ondo's verified SyntheticSharesOracle");
-        (uint256 valued, uint256 refused) = OndoSValues.check(1, M.PYTH, M.ONDO_SHARES_ORACLE);
-        emit log_named_uint("Ondo legs valued at their sValue", valued);
-        emit log_named_uint("Ondo legs refused, their sValue unheld or unsettled", refused);
-        // How many Ethereum's oracle holds depends on the block: it holds 10 of the 353 near the head, and fewer at
-        // older pins. Every leg is checked either way, valued at its sValue or refused by name; BNB Chain's suite
-        // pins a leg at a known sValue.
-        assertEq(valued + refused, 344, "every leg of kind SharesOracle");
-        (uint128 sValue,,,,,) = ISyntheticSharesOracle(M.ONDO_SHARES_ORACLE).assetData(M.WETH);
-        assertEq(sValue, 0, "a coin is no asset of Ondo's: its getter answers zeros, never a revert");
     }
 }

@@ -221,7 +221,8 @@ Coinbase's. All 478 are listed, in that list's order, the ten of section 4 first
   its address is B20's prefix and nine bytes. 63 of them were created after block 60,529,140, where the address-book
   suite pins: that suite's admission check leaves out a stock with no code at its block. Many had no supply yet when
   read: Coinbase lists a stock before it mints one.
-- **Pyth prices the share of 265.** Each is a `Multiplier` feed in `script/PriceFeeds.sol`, the share's US feed
+- **Pyth prices the share of 265.** (Until 2026-12-09, when Pyth left the contracts and `script/PriceFeeds.sol` with
+  it: a quote's signers price every stock now, at its share's price times its `multiplier()`.) Each was a `Multiplier` feed in `script/PriceFeeds.sol`, the share's US feed
   times the token's multiplier, as for the first ten. The other 213 have no feed whose ticker and company are the
   token's: their entry is kind `None` with no id, `ConfigureWeighted` proposes no feed for them, and an index holding
   one cannot be created or filled (`NoPriceFeed`), so each is listed and held by no index until the owner sets its

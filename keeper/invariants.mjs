@@ -105,7 +105,7 @@ async function readIndexes(blockNumber) {
 /// Everything `checkIndex` reads of `index` at `blockNumber`.
 async function snapshot(index, blockNumber, now) {
   const hub = (functionName, args = []) => ({ address: index, abi: ABI.hub, functionName, args });
-  const [tokens, [, viewUnits], [, pendingScale], lastAccrual, supply, [eta, keepMask], earliest, restartAllowedAt, proposalCount, rebalanceNonce, lastRebalance, rebalanceDelay] =
+  const [tokens, [, viewUnits], [, pendingScale], lastAccrual, supply, [eta, keepMask], earliest, proposalCount, rebalanceNonce, lastRebalance, rebalanceDelay] =
     await multicall(
       [
         hub("componentTokens"),
@@ -115,7 +115,6 @@ async function snapshot(index, blockNumber, now) {
         hub("totalSupply"),
         hub("pendingRebalance"),
         hub("earliestRebalance"),
-        hub("restartAllowedAt"),
         hub("proposalCount"),
         hub("rebalanceNonce"),
         hub("lastRebalance"),
@@ -152,7 +151,6 @@ async function snapshot(index, blockNumber, now) {
     eta,
     keepMask,
     earliest,
-    restartAllowedAt,
     proposalCount,
     rebalanceNonce,
     lastRebalance,

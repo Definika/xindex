@@ -95,9 +95,7 @@ abstract contract ChainForkTest is Test {
         assertEq(block.chainid, _chainId(), "the RPC serves the chain this suite is for");
         unit = 10 ** _usdcDecimals();
 
-        factory = new WeightedIndexFactory(
-            execOwner, makeAddr("guardian"), address(0), address(new WeightedMath()), address(0)
-        );
+        factory = new WeightedIndexFactory(execOwner, makeAddr("guardian"), address(new WeightedMath()));
         requests = new MintRequests(address(factory), _usdc(), _usdt());
         executor = new KeeperExecutor(
             IV3SwapRouter(_router()),
@@ -369,8 +367,10 @@ contract KeeperExecutorBnbChainForkTest is ChainForkTest {
         return 4;
     }
 
+    /// @dev Pyth's price contract on BNB Chain, through which the bot confirms the prices it values its own trades
+    ///      at. No protocol contract reads it, so it is in no address book.
     function _pyth() internal pure override returns (address) {
-        return B.PYTH;
+        return 0x4D7E825f80bDf85e913E0DD2A2D54927e9dE1594;
     }
 
     function _usdcDecimals() internal pure override returns (uint8) {
@@ -455,8 +455,10 @@ contract KeeperExecutorBaseForkTest is ChainForkTest {
         return 30;
     }
 
+    /// @dev Pyth's price contract on Base, through which the bot confirms the prices it values its own trades at. No
+    ///      protocol contract reads it, so it is in no address book.
     function _pyth() internal pure override returns (address) {
-        return C.PYTH;
+        return 0x8250f4aF4B972684F7b336503E2D6dFeDeB1487a;
     }
 
     function _usdcDecimals() internal pure override returns (uint8) {

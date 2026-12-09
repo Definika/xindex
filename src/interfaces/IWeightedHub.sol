@@ -9,13 +9,16 @@ import {IXindexErrors} from "./IXindexErrors.sol";
 ///         - It is a plain ERC-20, fully backed in kind by a basket of component tokens.
 ///         - 1e18 shares (one whole index token) always redeem for exactly `units_i` raw units of each component,
 ///           minus the index's fee.
-///         - The components and their weights never change.
-///         - A rebalance brings the units back toward the weights through an auction. Its executor names the new
-///           units, and the index accepts them only if their weighted gain clears a bar that falls with time
+///         - The components never change. The weights change only by the factory's delayed proposal.
+///         - A rebalance brings the units back toward the weights through an auction. Only the factory's owner or
+///           guardian starts one, and posts prices with it ({startRebalance}). Its executor names the new units,
+///           and the index accepts them only if their weighted gain clears a bar that falls with time and, at the
+///           posted prices, they bring in at least what they take out less the posted tolerance
 ///           ({executeRebalance}). Competing executors are what make the trade fair. The trade that scores highest
 ///           is close to the one that puts the index on its weights at the market's prices, not exactly it: the
 ///           score runs under the logarithm, so a trade a little short of the weights can score a little more.
-///         - Nothing here reads a price: not a rebalance, not an issue, a redeem or a claim.
+///         - Nothing here reads a feed, an oracle or a pool's price: not a rebalance, not an issue, a redeem or a
+///           claim. The one price a rebalance meets is the posted quote, which can only refuse a fill.
 ///
 ///         Fees
 ///         - Fees are paid in shares and never move a component. A minter's deposit backs the fee's shares on top of
@@ -137,10 +140,8 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     event RebalanceStarted(
         uint256 indexed proposalId, uint256 indexed id, address indexed caller, uint256 keepMask, uint256 eta
     );
-    /// @notice The most recent proposal, `proposalId`, was cancelled. Cancelling an auction that already expired only
-    ///         clears the stale proposal: the wait the expiry set still stands.
-    /// @param restartAllowedAt Before this time only the factory owner or guardian can start a rebalance.
-    event RebalanceCancelled(uint256 indexed proposalId, address indexed caller, uint256 restartAllowedAt);
+    /// @notice The most recent proposal, `proposalId`, was cancelled, or cleared once its auction had expired.
+    event RebalanceCancelled(uint256 indexed proposalId, address indexed caller);
     /// @notice The owner or guardian posted a quote with proposal `proposalId`: one price per component, in any one
     ///         unit per raw unit of the token (zero for a kept component), and the tolerance, 1e18 = 100%. A fill of
     ///         this proposal must also bring in, at these prices, at least `1 − tolerance` of what it takes out.
@@ -238,10 +239,6 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     /// @notice The fill brings in `valueIn` at the prices the owner or guardian posted with this proposal, under the
     ///         `floor` the quote asks: the value it takes out, less the tolerance, rounded up.
     error BelowQuote(uint256 valueIn, uint256 floor);
-
-    /// @notice At Pyth's prices the fill brings in `valueIn`, under the `floor` the auction's oracle tolerance allows
-    ///         at this second: what it takes, less that tolerance.
-    error BelowOracleValue(uint256 valueIn, uint256 floor);
     /// @notice After a fill or an issue, the index could not send itself one raw unit of `token`, a leg it bought or
     ///         was just paid, or lost some doing so: a token that blocks the index as a sender would trap what came
     ///         in (RX-12).
@@ -263,15 +260,14 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     ///         not an exit window for holders, who can redeem at any time.
     function REBALANCE_DELAY() external view returns (uint256);
 
-    /// @notice Shortest rebalance interval an index can be created with. It is also the wait that a settlement with a
-    ///         keep mask restarts, whatever the index's own interval ({earliestRebalance}), and the wait after any
-    ///         fill before the factory owner or guardian may start the next. The factory bounds the interval
-    ///         above.
+    /// @notice Shortest rebalance interval an index can be created with. It is also the wait every fill restarts before
+    ///         the factory owner or guardian may start the next ({earliestRebalance}). The factory bounds the
+    ///         interval above.
     function MIN_REBALANCE_INTERVAL() external view returns (uint256);
 
     /// @notice Length of the auction, over which the bar falls from the math's BAR_MAX by half every BAR_HALF_LIFE.
-    ///         After it, the pending rebalance has expired. The factory owner and guardian can start a new one at
-    ///         once; anyone else from `eta + AUCTION_DURATION + REBALANCE_DELAY`.
+    ///         After it, the pending rebalance has expired, and the factory owner or guardian can start a new one at
+    ///         once.
     function AUCTION_DURATION() external view returns (uint256);
 
     /// @notice The most of any component's own units one rebalance sends out (1e18 = 100%). It counts units, not value.
@@ -286,10 +282,6 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     /// @notice The settlement arithmetic (`IWeightedMath`) every fill and preview runs. The factory deployed it with
     ///         this implementation, and it never changes.
     function MATH() external view returns (address);
-
-    /// @notice The contract that values a fill's legs at Pyth's prices (`IPythPrices`), which the factory deployed with
-    ///         this implementation; zero when the factory has no oracle, and then no fill is checked against one.
-    function PRICES() external view returns (address);
 
     /// @notice One-time initializer called by the factory in the same transaction as the clone.
     /// @param name_ ERC-20 name, also the EIP-712 domain name for permits.
@@ -370,54 +362,41 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     /// @notice Time of the last executed rebalance, or of creation.
     function lastRebalance() external view returns (uint256);
 
-    /// @notice The earliest time anyone may start the next rebalance: the index's rebalance interval after
-    ///         {lastRebalance}, or only MIN_REBALANCE_INTERVAL if that settlement had a keep mask (XS-3). Once a fill
-    ///         has settled, the factory owner and guardian may start from MIN_REBALANCE_INTERVAL after it in either
-    ///         case, so a fill that traded next to nothing does not hold an index off its weights for its whole
-    ///         interval; before an index's first fill they wait as anyone does.
-    ///         {canStartRebalance} also checks the waits after a cancel and after an auction nobody filled.
+    /// @notice The earliest time the factory owner or guardian may start the next rebalance: the index's rebalance
+    ///         interval after its creation, and MIN_REBALANCE_INTERVAL after each fill ({lastRebalance}), whatever
+    ///         the fill traded and whatever its keep mask. So a fill that traded next to nothing at an auction's last
+    ///         second holds an index off its weights for a week at most (RW-3), and a keep can be renewed a week on
+    ///         (XS-3). The index's interval is otherwise the cadence its creator chose, which the roles keep.
     function earliestRebalance() external view returns (uint256);
 
-    /// @notice After {cancelRebalance}, only the factory owner or guardian can start a rebalance before this time. Read
-    ///         {canStartRebalance} rather than this alone.
-    function restartAllowedAt() external view returns (uint256);
-
-    /// @notice Starts the notice period. Anyone can call it when all of these hold ({canStartRebalance} checks them):
-    ///         - {earliestRebalance} has passed;
-    ///         - no unexpired rebalance is pending;
-    ///         - the waits after a cancel and after an auction nobody filled are over.
-    ///         Before the waits are over, only the factory owner or guardian can start one, and before
-    ///         {earliestRebalance} only they can, once a fill has settled and MIN_REBALANCE_INTERVAL has passed
-    ///         since it. It calls nothing on any component and reads no price.
-    /// @param keepMask Bit i set leaves component i untouched: no fill of this rebalance may change its units, for
-    ///        example while its issuer is minting it without limit. Only the factory owner or guardian can pass a
-    ///        non-zero mask, and it must leave at least MIN_COMPONENTS components to rebalance. An executor needs no
-    ///        mask to leave a component alone: it names that component's current units.
-    function startRebalance(uint256 keepMask) external;
-
-    /// @notice Owner or guardian only. Starts a rebalance as {startRebalance} does, under the same clock, and posts a
-    ///         quote with it: a fill of this proposal must clear the bar, as any fill, and must also bring in, at
-    ///         `prices`, at least `1 − tolerance` of the value it takes out (BelowQuote otherwise).
-    ///         - The index still reads no price of its own: these are the caller's, fixed at the start, and they
-    ///           only ever refuse a fill the bar would accept. A quote that is wrong, stale or hostile can stop the
-    ///           proposal from filling, which a cancel already can; it can make no fill worse than a start without
-    ///           one allows. One thing it can do that a cancel cannot: prices that refuse every trade worth making
-    ///           still pass a fill that shrinks no leg, and such a fill, however small, settles the proposal and
-    ///           restarts the index's whole interval for strangers. The other role may start again
-    ///           MIN_REBALANCE_INTERVAL later.
+    /// @notice Factory owner or guardian only: nobody else starts a rebalance. Starts the notice period and posts a
+    ///         quote with it. A fill of this proposal must clear the bar, and must also bring in, at `prices`, at
+    ///         least `1 − tolerance` of the value it takes out (BelowQuote otherwise). It needs
+    ///         {earliestRebalance} passed and no unexpired rebalance pending ({canStartRebalance} checks both). It
+    ///         calls nothing on any component.
+    ///         - The index reads no price of its own: these are the caller's, fixed at the start, and they only ever
+    ///           refuse a fill the bar would accept. A quote that is wrong, stale or hostile can stop the proposal
+    ///           from filling, which a cancel already can; it can make no fill worse than the bar allows. One thing
+    ///           it can do that a cancel cannot: prices that refuse every trade worth making still pass a fill that
+    ///           shrinks no leg, and such a fill, however small, settles the proposal (RW-3). The roles may start
+    ///           again MIN_REBALANCE_INTERVAL later.
     ///         - What it buys: an executor alone at the auction's last second keeps at most `tolerance` of what it
-    ///           trades, where without a quote it keeps the index's whole distance from its weights.
+    ///           trades, counted at the quote's prices, where on units alone it would keep the index's whole distance
+    ///           from its weights. After the market moves, a fill can cost the index that move on top, never more
+    ///           than the bar allows (CA-M5).
     ///         - The quote belongs to this proposal alone and ends with it.
-    /// @param keepMask As in {startRebalance}.
+    /// @param keepMask Bit i set leaves component i untouched: no fill of this rebalance may change its units, for
+    ///        example while its issuer is minting it without limit. It must leave at least MIN_COMPONENTS components
+    ///        to rebalance. An executor needs no mask to leave a component alone: it names that component's current
+    ///        units.
     /// @param prices One per component, in component order: the price of one raw unit of the token, in any one unit
     ///        of account, from 1 to 2^128 − 1 for a component the mask leaves moving (InvalidQuote otherwise). Only
     ///        their ratios matter. A kept component's entry is ignored.
     /// @param tolerance How far under the quoted value a fill may bring in, 1e18 = 100%; under 1e18 (InvalidQuote).
     function startRebalance(uint256 keepMask, uint256[] calldata prices, uint256 tolerance) external;
 
-    /// @notice Factory owner or guardian. Cancels the pending rebalance, whichever it is when the call lands. Anyone
-    ///         else must then wait REBALANCE_DELAY before starting a new one. A proposal whose auction has already
-    ///         expired is only cleared: the hold-off its expiry set stands, and none starts again (VR-04).
+    /// @notice Factory owner or guardian. Cancels the pending rebalance, whichever it is when the call lands, or clears
+    ///         one whose auction has expired. Either role may start the next at once, under {earliestRebalance}.
     function cancelRebalance() external;
 
     /// @notice As {cancelRebalance}, and only if the index's latest proposal is still `proposalId`
@@ -428,16 +407,17 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
 
     /// @notice Settles the pending rebalance during its auction, moving every component to the units the caller
     ///         names:
-    ///         1. checks `newUnits`: every component inside its unit caps, a kept one unchanged, and the weighted gain
-    ///            at or above {currentBar} (`IWeightedMath` has the rule);
+    ///         1. checks `newUnits`: every component inside its unit caps, a kept one unchanged, the weighted gain at
+    ///            or above {currentBar} (`IWeightedMath` has the rule), and at the proposal's quote at least what
+    ///            they take out less its tolerance (BelowQuote);
     ///         2. sends msg.sender what the index no longer needs of each shrinking component;
     ///         3. calls `IRebalanceExecutor.onXindexRebalance` on msg.sender;
     ///         4. reverts unless the index then holds the new backing of every component that moved, and the whole
     ///            of `amountsIn` on top of what it held before. A component that neither sends nor receives is not
     ///            read at all, so a fill works around one whose `balanceOf` reverts (DA-14), and a settlement says
     ///            nothing of the backing of a leg it left alone (CA-S08).
-    ///         Only a contract can execute. It reads no price: the bar falls until some executor finds the trade worth
-    ///         making, and the first to clear it settles. Reverts NothingToRebalance on an index with less than one
+    ///         Only a contract can execute. It reads no price but the quote: the bar falls until some executor finds
+    ///         the trade worth making, and the first to clear it settles. Reverts NothingToRebalance on an index with less than one
     ///         whole share.
     /// @dev `amountsOut` and `amountsIn` are computed from `totalSupply()` in the settling block, so the callback's
     ///      arguments are the ones to trust.
@@ -461,11 +441,12 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
     function currentBar() external view returns (uint256);
 
     /// @notice The quote posted with the pending rebalance: its prices, one per component (zero for a kept one), and
-    ///         its tolerance. Empty and zero when no rebalance is pending or its start posted none.
+    ///         its tolerance. Empty and zero when no rebalance is pending. An auction nobody filled keeps its quote
+    ///         with its `eta` ({pendingRebalance}).
     function rebalanceQuote() external view returns (uint256[] memory prices, uint256 tolerance);
 
-    /// @notice Whether anyone can start a rebalance now: {earliestRebalance} has passed, no auction is live, and the
-    ///         waits after a cancel and after an unfilled auction are over.
+    /// @notice Whether the factory owner or guardian can start a rebalance now: the index is initialized,
+    ///         {earliestRebalance} has passed and no auction is live. Nobody else ever can.
     function canStartRebalance() external view returns (bool);
 
     /// @notice Each component's recorded units, in component order, as a fill's `newUnits` are compared with them.
@@ -475,8 +456,8 @@ interface IWeightedHub is IIndexHub, IXindexErrors {
 
     /// @notice The exact settlement an execution in this block would make of `newUnits`. Reverts like
     ///         {executeRebalance}: outside an auction, on an index with less than one whole share, on a component
-    ///         outside its caps, on a gain under the bar, and, when the proposal's start posted a quote, on a fill that
-    ///         brings in less than it asks (BelowQuote).
+    ///         outside its caps, on a gain under the bar, and on a fill that brings in less than the proposal's quote asks
+    ///         (BelowQuote).
     /// @param newUnits The recorded units each component is to have, in component order.
     /// @return bar The gain the auction asks for in this block.
     /// @return gain The weighted gain of `newUnits`.
