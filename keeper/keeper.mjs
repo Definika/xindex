@@ -27,7 +27,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { encodeFunctionData, getAddress } from "viem";
 import { FRESH_SECONDS, HUB_SLOTS, MAX_CONF_BPS, TX_GAS_CAP, parseConfig } from "./bot/config.mjs";
 import { MAX_REVERTED_FILLS, MAX_REVERTED_REQUEST_FILLS, revertedFills } from "./bot/backoff.mjs";
-import { ABI, createChain, revertReason } from "./bot/chain.mjs";
+import { ABI, createChain, keeperAccount, revertReason } from "./bot/chain.mjs";
 import { createHermes, priceKey } from "./bot/hermes.mjs";
 import * as M from "./bot/math.mjs";
 import { createNeeds } from "./bot/needs.mjs";
@@ -59,7 +59,7 @@ const land = (L) => M.landing(L.timestamp, cfg.chain);
 /// Whether the head has moved on from L by as many blocks as a fill priced at L may take to land: then that fill would
 /// land past its deadline, and is priced again instead of sent.
 const passed = async (L) => (await chain.blockNumber()) - L.number >= LAND_BLOCKS;
-const chain = createChain(cfg);
+const chain = createChain(cfg, await keeperAccount(cfg));
 const hermes = createHermes({ url: cfg.hermesUrl, apiKey: cfg.pythApiKey });
 // Uniswap's V3 and, where the chain has one, its own DEX: each leg takes the venue that quotes it best (bot/routes.mjs).
 const localMarket = localMarketOf(cfg.chain);

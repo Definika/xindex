@@ -1,6 +1,7 @@
 // The keeper's settings, read from the environment and checked before anything runs. No dependencies, so the unit
 // tests run without `npm install`.
 
+import { KEY_VAULT_KEY, keyVaultIdentity } from "./key-vault.mjs";
 import { BASE_PRICE_IDS, BNB_PRICE_IDS, MAINNET_PRICE_IDS } from "./price-ids.mjs";
 
 const WETH_ID = "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace";
@@ -651,7 +652,10 @@ export function parseConfig(env) {
     // How long one RPC request may take before it fails, and the round with it: fifteen seconds, the most a fill on
     // Ethereum can wait; longer for an RPC that is slow but sound, as a fork with a cold cache is.
     rpcTimeoutMs: number("RPC_TIMEOUT_MS", { integer: true, positive: true }),
-    keeperKey: required("KEEPER_KEY", KEY, "a 32-byte hex private key"),
+    // The keeper's key: a private key (KEEPER_KEY), or a key Azure Key Vault's HSM holds and signs with, which no
+    // process ever holds (KEEPER_KEY_VAULT_KEY, bot/key-vault.mjs). Exactly one of the two.
+    keeperKey: get("KEEPER_KEY_VAULT_KEY") ? null : required("KEEPER_KEY", KEY, "a 32-byte hex private key"),
+    keyVault: null,
     factory: required("FACTORY", ADDRESS, "an address"),
     executor: required("EXECUTOR", ADDRESS, "an address"),
     pythApiKey: required("PYTH_API_KEY", /^\S+$/, "Pyth's Hermes API key"),
@@ -688,6 +692,15 @@ export function parseConfig(env) {
   if (!["0", "1"].includes(get("FILL_AUCTIONS"))) problems.push("FILL_AUCTIONS must be 0 or 1");
   else if (get("FILL_AUCTIONS") === "0" && get("FILL_REQUESTS") === "0") problems.push("FILL_AUCTIONS and FILL_REQUESTS are both off: nothing to do");
   if (!config.chain) problems.push(`CHAIN_ID must be one of ${Object.keys(CHAINS).join(", ")}`);
+
+  const keyVaultKey = get("KEEPER_KEY_VAULT_KEY");
+  if (keyVaultKey) {
+    if (get("KEEPER_KEY")) problems.push("KEEPER_KEY and KEEPER_KEY_VAULT_KEY are both set: name one key");
+    if (!KEY_VAULT_KEY.test(keyVaultKey)) problems.push("KEEPER_KEY_VAULT_KEY must be a Key Vault key's URL, https://<vault>.vault.azure.net/keys/<name>");
+    const { problems: missing, identity } = keyVaultIdentity(env);
+    problems.push(...missing);
+    config.keyVault = { keyId: keyVaultKey, identity };
+  }
 
   const list = get("INDEXES");
   if (list) {

@@ -440,7 +440,8 @@ raising to what EIP-8037 allows (RX-36).
 |---|---|---|
 | `RPC_URL` | required | The JSON-RPC of the chain `CHAIN_ID` names. |
 | `RPC_TIMEOUT_MS` | `15000` | How long one RPC request may take before the round it is in fails; longer for a slow but sound RPC, as the end-to-end test's cold fork is. |
-| `KEEPER_KEY` | required | The executor's keeper key (32-byte hex). |
+| `KEEPER_KEY` | required, or `KEEPER_KEY_VAULT_KEY` | The executor's keeper key (32-byte hex). |
+| `KEEPER_KEY_VAULT_KEY` | none | In place of `KEEPER_KEY`: the URL of a secp256k1 key (`EC-HSM`, `P-256K`) in Azure Key Vault, `https://<vault>.vault.azure.net/keys/<name>`, whose HSM signs every transaction, so no process holds the key (`bot/key-vault.mjs`). The bot signs in as the managed identity of the service it runs in, through `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps and App Service set, and `AZURE_CLIENT_ID` for a user-assigned identity; that identity needs the vault's Key Vault Crypto User role. The key's version is read once at startup, so the executor's keeper is that version's address. |
 | `FACTORY` | required | The `WeightedIndexFactory`. |
 | `EXECUTOR` | required | This bot's `KeeperExecutor`. |
 | `PYTH_API_KEY` | required | Hermes' API key, sent as `Authorization: Bearer`: the keeper's own price source. No contract reads a price, and no fill posts one. |

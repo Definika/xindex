@@ -4293,5 +4293,61 @@
       }
     ],
     "runner": "node"
+  },
+  {
+    "id": "AZ1",
+    "what": "the keeper's Key Vault signature keeps an upper-half s, which Ethereum refuses (EIP-2)",
+    "origin": "keeper/bot/key-vault.mjs: the keeper's key in Azure Key Vault",
+    "file": "keeper/bot/key-vault.mjs",
+    "test": "keeper/test/unit/key-vault.test.mjs",
+    "edits": [
+      {
+        "old": "  if (s > N / 2n) s = N - s;\n",
+        "new": ""
+      }
+    ],
+    "runner": "node"
+  },
+  {
+    "id": "AZ2",
+    "what": "the managed identity's token is used up to its expiry, so a request can carry one that lapses on the way",
+    "origin": "keeper/bot/key-vault.mjs: the keeper's key in Azure Key Vault",
+    "file": "keeper/bot/key-vault.mjs",
+    "test": "keeper/test/unit/key-vault.test.mjs",
+    "edits": [
+      {
+        "old": "if (token && token.expiresOn - TOKEN_MARGIN_SECONDS > now()) return token.value;",
+        "new": "if (token && token.expiresOn > now()) return token.value;"
+      }
+    ],
+    "runner": "node"
+  },
+  {
+    "id": "AZ3",
+    "what": "the keeper signs with the vault key's latest version, not the one whose address it read",
+    "origin": "keeper/bot/key-vault.mjs: the keeper's key in Azure Key Vault",
+    "file": "keeper/bot/key-vault.mjs",
+    "test": "keeper/test/unit/key-vault.test.mjs",
+    "edits": [
+      {
+        "old": "        `${kid}/sign?api-version=${API_VERSION}`,",
+        "new": "        `${keyId}/sign?api-version=${API_VERSION}`,"
+      }
+    ],
+    "runner": "node"
+  },
+  {
+    "id": "AZ4",
+    "what": "the keeper takes a key of any curve the vault holds",
+    "origin": "keeper/bot/key-vault.mjs: the keeper's key in Azure Key Vault",
+    "file": "keeper/bot/key-vault.mjs",
+    "test": "keeper/test/unit/key-vault.test.mjs",
+    "edits": [
+      {
+        "old": "  if (jwk.crv !== \"P-256K\") throw",
+        "new": "  if (jwk.crv === \"P-384\") throw"
+      }
+    ],
+    "runner": "node"
   }
 ]

@@ -12,9 +12,12 @@ import {
   numberToHex,
   pad,
   parseAbi,
+  recoverAddress,
+  serializeTransaction,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { privateKeyToAccount, publicKeyToAddress } from "viem/accounts";
 import { HUB_SLOTS } from "./config.mjs";
+import { createKeyVault } from "./key-vault.mjs";
 import { VIEM_CHAINS } from "./viem-chains.mjs";
 import { barAt, BAR_HALF_LIFE } from "./units.mjs";
 
@@ -116,12 +119,30 @@ export function revertReason(error) {
 const hex = (x) => numberToHex(x);
 const word = (x) => pad(numberToHex(x), { size: 32 });
 
-export function createChain(cfg) {
+/// The keeper's account: its private key's, or one whose every signature the vault's HSM makes (bot/key-vault.mjs).
+/// The vault returns r and s alone, so the parity is the one that recovers the key's own address.
+export async function keeperAccount(cfg, vault = cfg.keyVault ? createKeyVault(cfg.keyVault) : null) {
+  if (!vault) return privateKeyToAccount(cfg.keeperKey);
+  const address = publicKeyToAddress(await vault.publicKey());
+  return {
+    address,
+    async signTransaction(tx) {
+      const hash = keccak256(serializeTransaction(tx));
+      const { r, s } = await vault.sign(hash);
+      for (const yParity of [0, 1]) {
+        const signature = { r, s, yParity };
+        if ((await recoverAddress({ hash, signature })) === address) return serializeTransaction(tx, signature);
+      }
+      throw new Error("the vault's signature recovers to neither parity's address: it is not this key's");
+    },
+  };
+}
+
+export function createChain(cfg, account) {
   const client = createPublicClient({
     chain: VIEM_CHAINS[cfg.chain.chainId],
     transport: http(cfg.rpcUrl, { timeout: cfg.rpcTimeoutMs ?? 15_000, retryCount: 2 }),
   });
-  const account = privateKeyToAccount(cfg.keeperKey);
 
   const read = (address, abi, functionName, args, blockNumber) =>
     client.readContract({ address, abi, functionName, args, blockNumber });
