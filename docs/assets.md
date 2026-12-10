@@ -22,14 +22,13 @@ a rebalance is held to the prices the owner or guardian post with its start
 an Ondo token at its share's price times the sValue Ondo's `SyntheticSharesOracle` holds for it
 ([`docs/design/ondo-svalue.md`](design/ondo-svalue.md)), a Coinbase stock token at its share's price times its
 `multiplier()`. `script/PythIds.sol` holds each Ethereum coin's Pyth id with its feed's description, the keeper's
-price catalogue, which `keeper/bot/price-ids.mjs` carries for every chain; no contract or script reads it. Until
-2026-12-09 a listing's token also had a Pyth feed the owner set, which checked every fill
-([`docs/design/pyth-check.md`](design/pyth-check.md), retired).
+price catalogue, which `keeper/bot/price-ids.mjs` carries for every chain; no contract or script reads it. A listing
+once also carried a Pyth feed that checked every fill ([`docs/design/pyth-check.md`](design/pyth-check.md), retired).
 
 ## Listing process
 
-- `listToken(token)`, owner only, lists a token at once, reading its decimals. Until 2026-12-09 a listing waited 2
-  days, in which the guardian could cancel it; the wait guarded nothing the owner's approval of creators did not
+- `listToken(token)`, owner only, lists a token at once, reading its decimals. A listing once waited 2 days, in
+  which the guardian could cancel it; the wait guarded nothing the owner's approval of creators did not
   already give it, since only approved wallets create an index and a listing reaches no index that exists.
 - Either the owner or the guardian can `delist` a token at any time. Delisting and relisting reach only indexes created afterwards: an
   index's components are fixed at its creation, and its weights change only through its creator's proposal behind a

@@ -2,7 +2,8 @@
 
 The brief for the external auditors: what to audit, at which commit, how to build it, what the system promises, who is
 trusted with what, where we want the most attention, and what every earlier review found. It describes the quoted
-rebalance of 2026-12-09 (`audits/retired/quoted-rebalance.md`), and replaces the package of the Pyth-check candidate
+rebalance of 2026-12-09 (`audits/retired/quoted-rebalance.md`) with the owner's listing at once
+(`audits/retired/listing-delay.md`), and replaces the package of the Pyth-check candidate
 `532fff3`, which `git show 6e2a487:audits/audit-package.md` keeps; `audits/archive/audit-package-oracle-free.md`, which
 described the oracle-free candidate (`e2508f7`, packaged at `7a1d9c2`), is kept as written too. It points to the
 repository's own records rather than repeating them; `CLAUDE.md` is the full rule book, and every rule there that says
@@ -12,13 +13,15 @@ Every earlier review in this repository is internal, the work of agents and of t
 
 ## 1. Commit
 
-The candidate is the branch `feat/quoted-rebalance`, uncommitted, on `6e2a487`; its commit is to be fixed at commit.
+The candidate is the branch `feat/quoted-rebalance` at `a2bb0ab`, the last commit that changed `src/` or `keeper/src/`;
+the branch's later commits change the scripts, the tests, the keeper bot and the documentation alone.
 Read it against `532fff3`, the previous candidate, whose `src/` and `keeper/src/` `6e2a487` leaves unchanged:
 `git diff 532fff3 -- src keeper/src script`. What it changes there:
 
 | Change | What it changed | Record |
 |---|---|---|
-| The quoted rebalance (commit to be fixed at commit) | Only the factory's owner or guardian starts a rebalance, and every start posts their quote (`startRebalance(keepMask, prices, tolerance)`); the plain `startRebalance(keepMask)` is removed. No stranger clock: `restartAllowedAt`, `_permissionlessAt`, `_restartsEarly` and `_maskedFill` are gone, and every fill restarts `MIN_REBALANCE_INTERVAL` alone, the index's own interval holding its first start only (RW-3 closed). Pyth leaves `src/`: `src/PythPrices.sol`, `IPythPrices`, `IPythReader`, `IMultiplierToken`, `ISyntheticSharesOracle`, the factory's feeds, `WeightedMath.oracleCheck`, `oracleToleranceAt` and `MAX_ORACLE_TOLERANCE`, the hub's `_checkValues` and `BelowOracleValue`. No check of a creation's weights (`OffWeights`, `MAX_WEIGHT_DEVIATION`); changes of weights on every factory (`NoOracle` gone). `WeightedIndexFactory(owner, guardian, math)` and `new WeightedHub(math)`. In `keeper/src/`: `fill` is no longer payable and posts no Pyth update (`IPyth`, `WrongPythFee` and `NoOracle` gone) | `audits/retired/quoted-rebalance.md`, `docs/design/rebalance.md` (section 10), `docs/design/rebalance-state-machine.md` |
+| `7d157a4`, the quoted rebalance | Only the factory's owner or guardian starts a rebalance, and every start posts their quote (`startRebalance(keepMask, prices, tolerance)`); the plain `startRebalance(keepMask)` is removed. No stranger clock: `restartAllowedAt`, `_permissionlessAt`, `_restartsEarly` and `_maskedFill` are gone, and every fill restarts `MIN_REBALANCE_INTERVAL` alone, the index's own interval holding its first start only (RW-3 closed). Pyth leaves `src/`: `src/PythPrices.sol`, `IPythPrices`, `IPythReader`, `IMultiplierToken`, `ISyntheticSharesOracle`, the factory's feeds, `WeightedMath.oracleCheck`, `oracleToleranceAt` and `MAX_ORACLE_TOLERANCE`, the hub's `_checkValues` and `BelowOracleValue`. No check of a creation's weights (`OffWeights`, `MAX_WEIGHT_DEVIATION`); changes of weights on every factory (`NoOracle` gone). `WeightedIndexFactory(owner, guardian, math)` and `new WeightedHub(math)`. In `keeper/src/`: `fill` is no longer payable and posts no Pyth update (`IPyth`, `WrongPythFee` and `NoOracle` gone) | `audits/retired/quoted-rebalance.md`, `docs/design/rebalance.md` (section 10), `docs/design/rebalance-state-machine.md` |
+| `a2bb0ab`, the owner lists at once | `listToken(token)`, the owner's alone, lists a token in one call, reading and recording its decimals; `proposeListing`, `executeListing`, `cancelListing`, `LISTING_DELAY`, `listingEta`, `listingPending` and their events and errors are gone. `PROPOSAL_WINDOW` stays for guardian changes and changes of weights | `audits/retired/listing-delay.md` |
 
 Before it, from `7a1d9c2`, the oracle-free candidate's `src/`, to `532fff3`, these commits changed `src/` or
 `keeper/src/`; what the quoted rebalance removed of them is named above:
@@ -31,36 +34,36 @@ Before it, from `7a1d9c2`, the oracle-free candidate's `src/`, to `532fff3`, the
 | `b747070` | The age of Pyth's prices a fill and a creation read (HK-25; removed since) | `audits/internal/attack-replay-ii.md` |
 | `532fff3` | Feed kind `SharesOracle` (removed since). In `keeper/src/`: the executor reaches PancakeSwap's SmartRouter and Aero's CL SwapRouter (`LOCAL_ROUTER`, `LOCAL_KIND`, `LOCAL_ROUTE`) | `docs/design/ondo-svalue.md` (retired on chain), `docs/design/keeper-chain-venues.md` |
 
-`src/MintRequests.sol`, `src/IndexZap.sol`, `src/BasketBuilder.sol` and the swap engine are unchanged by the quoted
-rebalance, and so are the zap's, the builder's and `MintRequests'` release hashes; the factory's and the math's move.
+`src/MintRequests.sol`, `src/IndexZap.sol`, `src/BasketBuilder.sol` and the swap engine are unchanged by both, and so
+are the zap's, the builder's and `MintRequests'` release hashes; the factory's and the math's move.
 
 Solidity 0.8.28, EVM `cancun`, optimizer on at 100 runs, no via-IR (`foundry.toml`). CI pins Foundry v1.8.1 and
-eth-wake 4.22.1 (`.github/workflows/test.yml`). The gates, as last run, on the previous candidate `532fff3`; each is
-to be run again on this candidate and its result fixed at commit:
+eth-wake 4.22.1 (`.github/workflows/test.yml`). The gates, on this candidate where they have run on it, and
+otherwise as last run on the previous candidate `532fff3`:
 
-| Gate | Last result, on `532fff3` |
+| Gate | Last result |
 |---|---|
-| `forge fmt --check`, `forge build --sizes --deny warnings`, `forge lint -D notes`, for the repository and for `keeper/` | no findings |
-| `forge test`, fork suites aside | 663 passing, none failing |
-| `forge coverage` | 62 of 62 files at 100% of lines, statements, branches and functions |
+| `forge fmt --check`, `forge build --sizes --deny warnings`, `forge lint -D notes`, for the repository and for `keeper/` | no findings, on this candidate |
+| `forge test`, fork suites aside | 621 passing, none failing, on this candidate |
+| `forge coverage` | on `532fff3`: 62 of 62 files at 100% of lines, statements, branches and functions |
 | The mutation gate, `python3 -I test/mutants/run.py` | 379 of 379 mutants killed |
-| `python3 -I test/vectors/proofs.py` | no failed check |
-| Aderyn (`aderyn .`) and `wake detect all src` | no finding, no detection |
-| Ethereum's five fork suites, near the head on a public node | `MainnetAddresses.fork` 10 of 10, `Security.fork` 11 of 11, `IndexZap.fork` 11 of 12, `WeightedHub.fork` 4 of 6, `CheckToken.fork` 8 of 10; none skipped. The five failures are not the code's: `testFork_mintWithUSDC`'s $100 sanity floor misses the basket's $86 at the head's prices, and the other four read state a public node no longer serves (HTTP 403). An archive node at the pins settles them. |
-| BNB Chain's fork suite, near the head | 23 of 23 |
-| Base's two fork suites, near the head | `BaseAddresses.fork` 16 of 17, its Pyth test written against the pin's price batch failing at the head; `BaseStocks.fork` 2 of 2, on Base's node (`eth_simulateV1`) |
-| `forge test --root keeper`, with its two fork suites | 97 passing without an RPC; the Ethereum fork suite 3 of 3, the chains' 3 of 3 on BNB Chain and on Base |
-| `node --test keeper/test/unit/*.test.mjs`, and the request filler's harness | 263 passing, and 15 |
+| `python3 -I test/vectors/proofs.py` | on `532fff3`: no failed check |
+| Aderyn (`aderyn .`) and `wake detect all src` | on `532fff3`: no finding, no detection |
+| Ethereum's five fork suites, near the head on a public node | on `532fff3`: `MainnetAddresses.fork` 10 of 10, `Security.fork` 11 of 11, `IndexZap.fork` 11 of 12, `WeightedHub.fork` 4 of 6, `CheckToken.fork` 8 of 10; none skipped. The five failures are not the code's: `testFork_mintWithUSDC`'s $100 sanity floor misses the basket's $86 at the head's prices, and the other four read state a public node no longer serves (HTTP 403). An archive node at the pins settles them. |
+| BNB Chain's fork suite, near the head | on `532fff3`: 23 of 23 |
+| Base's two fork suites, near the head | on `532fff3`: `BaseAddresses.fork` 16 of 17, its Pyth test written against the pin's price batch failing at the head; `BaseStocks.fork` 2 of 2, on Base's node (`eth_simulateV1`) |
+| `forge test --root keeper`, with its two fork suites | 94 passing without an RPC, its three fork tests skipped, on this candidate; on `532fff3` the Ethereum fork suite 3 of 3, the chains' 3 of 3 on BNB Chain and on Base |
+| `node --test keeper/test/unit/*.test.mjs`, and the request filler's harness | 262 passing, and 19, on this candidate |
 | The keeper's end-to-end test (`keeper/test/e2e/run.mjs`), on a mainnet fork | not run on the candidate: it needs an archive node; its last run, on `914b262`, passed 45 of 45 |
 
 The release hashes `script/DeployWeighted.s.sol` records for this build:
 
 ```
-FACTORY_INITCODE_HASH  = to be fixed at commit
-ZAP_INITCODE_HASH      = to be fixed at commit
-BUILDER_INITCODE_HASH  = to be fixed at commit
-MATH_INITCODE_HASH     = to be fixed at commit
-REQUESTS_INITCODE_HASH = to be fixed at commit
+FACTORY_INITCODE_HASH  = 0x439eba5cca3623d8a8410f63f58d41071cc7a242bd3cbbe883b4323d640108cc
+ZAP_INITCODE_HASH      = 0x60f9c309573c60e3f6eda263ba8d3fe2c2597de837299bb6210295d18ffcbdeb
+BUILDER_INITCODE_HASH  = 0x9a8ce967c7c8c8cb1e491ebbef48035d4c1882507feaa2bf12de62abde00f753
+MATH_INITCODE_HASH     = 0xfba6ba1a7a37ee96c7c07b45609e6fbb7de0f057e23caffda338dcec4af5c2f1
+REQUESTS_INITCODE_HASH = 0x7d785e10a45709eb9ac85a6ffe06e18464bd0e5a5467d41ce10790aa8c800ce3
 ```
 
 They are the build's, not yet the release: the frozen commit is the one they are fixed at after this audit (CF-5). On
@@ -137,7 +140,7 @@ ours.
 In a clone made with `git clone --recurse-submodules`:
 
 ```bash
-git checkout <candidate commit, to be fixed at commit>
+git checkout a2bb0ab   # or the branch's head, whose src/ and keeper/src/ are the same
 forge build --sizes --deny warnings
 forge lint -D notes
 forge test --no-match-path 'test/fork/*'   # unit, fuzz and invariant tests, no RPC
@@ -499,13 +502,13 @@ ids whose mechanism is gone, with the test that went and the property that survi
   not yet run on the candidate. The
   restock's UniswapX buy, settled through the real V2 reactor with Uniswap's API, its cosigner and its filler faked
   (`keeper/test/e2e/uniswapx.mjs`), is not run on the candidate either.
-- **Deployment rehearsal.** This candidate has not been deployed anywhere; `docs/deployment.md` records what runs on
-  Sepolia, an earlier build.
+- **Test networks.** Sepolia and Base Sepolia run this candidate, deployed from `a2bb0ab` by
+  `script/testnet/deploy-testnets.sh` under the deployer's key, with an externally owned guardian
+  (`docs/deployment.md`). No auction has been filled there yet: the keeper's executor is not deployed on either.
 
-What has not been done: an external audit; a formal proof of the hub or of `WeightedMath` itself; a deployment of this
-candidate on a testnet; a mainnet deployment; the keeper's end-to-end test on the candidate's changes, which needs an
+What has not been done: an external audit; a formal proof of the hub or of `WeightedMath` itself; a mainnet deployment; the keeper's end-to-end test on the candidate's changes, which needs an
 archive node (`docs/design/keeper-chain-venues.md`); the keeper's auction path on BNB Chain and on Base; the owner's and
 guardian's tooling and runbook for pricing a quote with each start (`docs/deployment.md`); a Hermes plan for the
 keeper's own prices; a reading of who mints Base's USDT and can replace its code; the restock's UniswapX buy against
-Uniswap's live API; and the app's move to this candidate, which encodes `localRoute`, decodes the new errors and no
-longer posts Pyth's update before a creation. `CLAUDE.md`'s "Before any mainnet" lists the rest.
+Uniswap's live API; and the app served on this candidate: it is wired to the test networks' deployments, encoding `localRoute`,
+decoding the new errors and posting no Pyth update before a creation, and not yet served. `CLAUDE.md`'s "Before any mainnet" lists the rest.

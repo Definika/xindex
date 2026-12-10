@@ -28,6 +28,18 @@ on plain tokens, so it fits one transaction up to about 125 components; a wider 
 `createIndex(name, symbol, components, params)`, under the same checks and with no shares, and issued afterwards.
 Paying in USDC or USDT is the app's to compose: swap into the creator's wallet, then the three steps above.
 
+**On the test networks anyone creates**, through the deployment's `OpenCreator` (`openCreator` in
+`deployments/<chain>.json`, `script/testnet/OpenCreator.sol`), the one creator the owner approves there for every
+wallet it has not. `predictIndexAddress` takes the relay as the creator. `OpenCreator.createIndex(name, symbol,
+components, params)`, sent with the creation fee, creates the index and offers the caller its creator role; the caller
+takes it with the factory's `acceptCreator(index)`, then approves the components to the index and calls its
+`issue(shares, to)`. `createAndIssue` cannot go through the relay, which would be the account it pulls the basket
+from. Until the caller takes the role the relay is the index's creator, and the creator's fees accrue to it, so the
+app sends the acceptance before the first issue and offers it again to a wallet that skipped it
+(`pendingCreatorOf(index)`). The address names the relay, so two callers who name the same index, its name, symbol,
+coins, units and terms alike, collide, and the second creation reverts. The relay's constructor refuses every chain
+but Sepolia, Base Sepolia and a local one.
+
 The weights are the creator's to change afterwards, the components are not: `proposeWeights(index, weights)` starts
 7 days of notice (`WEIGHTS_DELAY`), after which anyone applies them with `executeWeights` within `PROPOSAL_WINDOW`;
 the creator, the owner or the guardian cancels with `cancelWeights`. Nothing moves at the change: the next rebalance

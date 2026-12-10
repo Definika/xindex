@@ -459,7 +459,7 @@ raising to what EIP-8037 allows (RX-36).
 | `PRIORITY_FEE_GWEI` | `2` (`0.1` on BNB Chain, `0.01` on Base) | Tip. |
 | `FILL_REQUESTS` | `1` | `1` fills `MintRequests` requests too, `0` serves auctions only. The escrow is the one the executor was built with. |
 | `FILL_AUCTIONS` | `1` | `1` fills auctions, `0` serves requests only. |
-| `CHAIN_ID` | `1` | The chain whose market the bot trades: `1` Ethereum, `56` BNB Chain, `8453` Base, `11155111` Sepolia's test deployment (`bot/config.mjs`, `docs/deployment.md`). The bot refuses an RPC on any other chain. |
+| `CHAIN_ID` | `1` | The chain whose market the bot trades: `1` Ethereum, `56` BNB Chain, `8453` Base, `11155111` Sepolia's and `84532` Base Sepolia's test deployments (`bot/config.mjs`, `docs/deployment.md`). The bot refuses an RPC on any other chain. |
 | `SHARE_STOCK_USD` | `0` | The dollars of each index's own shares the request filler aims to hold as stock: a batch keeps its sellers' shares up to this instead of redeeming them, and delivers them to buyers within the owner's stock allowance for that index. Zero keeps and delivers none. |
 | `NEEDS_FILE` | none | Where to write what fills deliver from stock, for the restock service. |
 | `PRESTOCK_LEAD_SECONDS` | `86400` | How long before the owner or guardian may start an index the stock its auction would need goes on `NEEDS_FILE`, so the restock brings it in before the auction rather than during it. Zero reports an auction only once they may start it. A proposal waiting out its notice is reported either way. |
@@ -475,8 +475,8 @@ runs one beside the keeper (the logic-hardening plan's step 6). Every `POLL_SECO
   (`HUB_STATE_SLOTS` in `bot/config.mjs`, pinned by `test_theCheckersHubSlotsAreTheHubs`), and evaluates nothing on an
   index whose storage does not reproduce `components()`, `componentTokens()`, `lastAccrual()` and
   `pendingStreamingFee()`. Then the rebalance state machine's I1 and I4
-  (`docs/design/rebalance-state-machine.md`, section 5; its I2 and I3 went with the strangers' cooldown on
-  2026-12-09) and the keep mask, and against its last round: the
+  (`docs/design/rebalance-state-machine.md`, section 5; its I2 and I3 went with the strangers' cooldown) and the
+  keep mask, and against its last round: the
   components never change, the units move only at a fill, the scale only shrinks, the counters never go back.
 - **`MintRequests`**, when `REQUESTS` is set: its balance of each token covers the open requests' escrows.
 - **The `BasketBuilder`**, when `BUILDER` is set: its balance of each token covers its users' escrows, the pairs found
@@ -513,7 +513,7 @@ What it does when it cannot see (`audits/internal/consolidated-audit-ca.md`):
 |---|---|---|
 | `RPC_URL` | required | The JSON-RPC of the chain `CHAIN_ID` names; it must serve logs from `FROM_BLOCK` (publicnode prunes Sepolia's). |
 | `FACTORY` | required | The `WeightedIndexFactory`. |
-| `CHAIN_ID` | `1` | `1` Ethereum, `56` BNB Chain, `8453` Base, `11155111` Sepolia. |
+| `CHAIN_ID` | `1` | `1` Ethereum, `56` BNB Chain, `8453` Base, `11155111` Sepolia, `84532` Base Sepolia. |
 | `REQUESTS` | none | `MintRequests`, whose escrows are checked when set. |
 | `BUILDER` | none | The `BasketBuilder`, whose escrows are checked when set; needs `FROM_BLOCK`. |
 | `FROM_BLOCK` | none | The deployment's first block: where the builder's events and the notices start. Unset, notices start now. |
@@ -522,7 +522,8 @@ What it does when it cannot see (`audits/internal/consolidated-audit-ca.md`):
 | `LOG_CHUNK` | `10000` | The widest block range one `eth_getLogs` asks for; public BNB Chain and Base nodes may want less. |
 | `ALERT_WEBHOOK` | none | A Slack or Discord incoming webhook. |
 
-Its first run, against Sepolia's previous deployment at block 12,040,646: four indexes, no finding. On an anvil fork
+Its first run, against Sepolia's previous deployment at block 12,040,646: four indexes, no finding. Against Base
+Sepolia's deployment of this build, with `LOG_CHUNK=200`, the public node's cap: no index yet, no finding. On an anvil fork
 of it, with WETH9's balance slot of the first index set to 5 wei, the next round raised `backing` with the required
 123,264,984,283,783 wei, one below the index's real balance, and `--once` exited 1.
 
@@ -548,8 +549,7 @@ of it, with WETH9's balance slot of the first index set to 5 wei, the next round
   the restock's board before the start and through the notice, fills only once the bar has fallen far enough to pay,
   stock kept and delivered, a two-hop buy, an auction no route or stock can fill, a fill mined a slot late reverting
   early and being sent again, a guardian's keep-mask start whose fill leaves the kept coin's units alone, and a mint
-  and a redeem request filled in one batch. It was converted to the quoted rebalance on 2026-12-09 and has not run
-  since. On a cold RPC cache a check can outlast the keeper's 15-second RPC timeout and the test then fails on
+  and a redeem request filled in one batch. It is converted to the quoted rebalance and has not run on it. On a cold RPC cache a check can outlast the keeper's 15-second RPC timeout and the test then fails on
   timing; `FORK_BLOCK` at a block already run keeps the cache warm.
 - `MAINNET_RPC_URL=<archive> npm run e2e:restock` (in `keeper/`): anvil forks of Ethereum, Base, Optimism and
   Avalanche with the real Wormhole bridges and cores, CCTP V2 contracts, pools and tokens; a test guardian and a test

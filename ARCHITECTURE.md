@@ -29,8 +29,8 @@ them (section 5). There is no vault, no proof and no bridge of ours.
 
 This file describes the contracts **as built**: `WeightedIndexFactory`, the `WeightedHub` it clones, `WeightedMath`,
 `IndexZap`, `BasketBuilder` and `MintRequests`. The rebalance is judged on units (`docs/design/rebalance.md`, the
-"spec"), which replaced the Pyth-priced settlement of v5; `audits/retired/oracle.md` records what went with it. Since
-2026-12-09 only the owner or guardian starts a rebalance, and every start posts a quote that can only refuse a fill
+"spec"), which replaced the Pyth-priced settlement of v5; `audits/retired/oracle.md` records what went with it. Only the
+owner or guardian starts a rebalance, and every start posts a quote that can only refuse a fill
 (section 3.9). Pyth's check of every fill and the creation's check of units against weights at Pyth's prices, built
 after the oracle-free rebalance, went with that change (`audits/retired/quoted-rebalance.md`); section 3.10 keeps
 their history. An index's creator can change the weights behind a notice (`docs/design/changeable-weights.md`), a
@@ -201,7 +201,10 @@ OpenZeppelin's upgradeable ERC20 and ERC20Permit (clones skip constructors, so n
   made (`test_theCreatorRoleMovesToAnAccountThatWasNeverApproved`). `acceptCreator` accrues the index's streaming fee
   before it writes the new creator, so what was earned up to the handover is the outgoing creator's (RW-6), and it
   cancels a change of weights the outgoing creator left pending, so no creator's proposal takes effect under the
-  next (HK-16, `test_HK16_aHandoverClearsTheOutgoingCreatorsWeights`).
+  next (HK-16, `test_HK16_aHandoverClearsTheOutgoingCreatorsWeights`). On the test networks the same two steps open
+  creation to everyone without touching the gate: the owner approves one relay, `script/testnet/OpenCreator.sol`,
+  which creates for any caller and offers it the role in the same call, and whose constructor refuses every chain but
+  Sepolia, Base Sepolia and a local one.
 - **Guardian and ownership.** `proposeGuardian` is owner only (zero removes the role) and replaces any pending change;
   `executeGuardianChange` is permissionless from `GUARDIAN_DELAY` (7 days) for `PROPOSAL_WINDOW`. The owner can cancel
   any guardian change, the guardian only its own removal, never its replacement (XA-61). `isOwnerOrGuardian(account)`
@@ -395,7 +398,7 @@ frozen component a week on (XS-3, RW-3; `test_aFillStartsOnlyTheMinimumInterval`
 The mask must fit the components and leave at least two moving (`InvalidKeepMask`, V5-L2), since one moving component
 alone has nothing to trade against. The start stores `eta = now + REBALANCE_DELAY`, the mask and the quote, and emits
 `RebalanceStarted` and `RebalanceQuoted`. It is a plain call: it takes no ether, reads no price and calls nothing on
-any component. Until 2026-12-09 anyone could start an index without a quote once its interval had passed
+any component. Anyone could once start an index without a quote after its interval had passed
 (`audits/retired/quoted-rebalance.md`).
 
 `REBALANCE_DELAY` is 2 hours. The notice is for executors to prepare, not for holders' exits: the units a fill settles
@@ -622,8 +625,8 @@ longer answers at all (`test_R08_DA14_RT01_aComponentLeftAloneIsNotRead`). The l
 ### 3.9 The quote
 
 Every start posts a quote: `startRebalance(keepMask, prices, tolerance)`, the one start there is, for the factory's
-owner or guardian only (`Unauthorized` otherwise), under the clock and keep-mask rules of section 3.1. Until
-2026-12-09 the quote was optional and anyone could start without one (`audits/retired/quoted-rebalance.md`).
+owner or guardian only (`Unauthorized` otherwise), under the clock and keep-mask rules of section 3.1. The
+quote was once optional, and anyone could start without one (`audits/retired/quoted-rebalance.md`).
 
 - `prices`: one per component, in component order (`LengthMismatch` otherwise). Each is the price of one raw unit of
   the token in any one unit of account, from 1 to 2^128 − 1 for a component the mask leaves moving; only their ratios
@@ -656,7 +659,7 @@ proposal from filling, which a cancel already can, and can make no fill worse th
 owner or guardian gains nothing over funds from it. One thing it can do that a cancel cannot: a quote that refuses
 every trade worth making still passes a fill that shrinks no leg, so the role that posted it can settle a sliver.
 Since every fill restarts `MIN_REBALANCE_INTERVAL` alone, that holds the index for a week and no longer (RW-3,
-closed on 2026-12-09).
+closed).
 
 **What it buys.** An executor alone at the auction's last second keeps at most `tolerance` of what it trades,
 counted at the quote's prices, where on the bar alone it keeps the index's whole distance from its weights (0.48% of
@@ -680,14 +683,14 @@ half a percent of tolerance, the fill that kept 0.6166% of the index is refused 
 It is modelled on Reserve's Index DTFs, where governance sets each token's price range at a start and no contract
 reads an oracle; here it sits on top of the rule that needs no price. Pyth's feeds cover part of what the lists hold
 (265 of Base's 478 stocks), serve stocks in US hours only and need a paid plan for every fill, and no provider prices
-all of the lists, which is why the owner chose it on 2026-12-09. The keeper reads `rebalanceQuote()` and names units
+all of the lists, which is why the owner chose it. The keeper reads `rebalanceQuote()` and names units
 that hold it. The exact
 model's `quote_floor` (`test/vectors/settlement.py`) generates the 77 vectors under `quotes`, which
 `test/WeightedMath.vectors.t.sol` replays, and `test/WeightedHub.quote.t.sol` holds the hub's ten tests.
 
 ### 3.10 Pyth's check (retired)
 
-From 2026-11-22 to 2026-12-09 a fill the units accepted was also valued at Pyth's prices of the last fifteen
+In the retired Pyth-checked build a fill the units accepted was also valued at Pyth's prices of the last fifteen
 seconds, through a price reader the factory deployed (`PythPrices`), and refused under a tolerance that rose to 2%
 over the auction (`BelowOracleValue`); a creation was held within 5% of its weights at those prices (`OffWeights`).
 Both went when the quote became every start's (`docs/design/pyth-check.md`, kept as history, and
@@ -783,7 +786,7 @@ and no price signer, and nobody's keys stand between the holders and their coins
 On units alone a fair price needs an executor bidding, and a lone executor keeps the index's whole distance from its
 weights (section 3.5). So every start posts the owner's or guardian's quote, and a fill the units accept must also
 hold it within its tolerance (section 3.9): a governance input no contract fetches, which can only refuse a fill the
-bar accepts. From 2026-11-22 to 2026-12-09 Pyth's prices played that part (section 3.10); its feeds cover only part
+bar accepts. In the retired Pyth-checked build Pyth's prices played that part (section 3.10); its feeds cover only part
 of the lists and serve stocks in US hours only. The price is never the reason a fill is accepted, so a price that is
 wrong leaves the units' bound and takes nothing more. In `src/` and `abi/`, `test_A713_noContractReadsAPrice` fails
 if any file names a Chainlink feed, a pool's price or any other common price source (A7-13), and
@@ -802,7 +805,7 @@ last-second fill takes 15.5% of a 50/50 index created 90/10 by value, and at the
 No contract can compare units with weights without a price, so `createIndex` and `createAndIssue` revert
 `CreatorNotApproved` for any wallet the factory's owner has not approved (`setApprovedCreator`), the team creates on
 the weights at the app's prices, and every fill is held to the roles' quote, which bounds what a lone executor keeps
-to its tolerance (section 3.9). From 2026-11-23 to 2026-12-09 a creation was also held within 5% of its weights at
+to its tolerance (section 3.9). In the retired Pyth-checked build a creation was also held within 5% of its weights at
 Pyth's prices (`OffWeights`, section 3.10). `createAndIssue` issues the index's first shares in its initializer, the
 ordinary issue with the creator as payer, so creating an index is buying it and no index is left that its creator
 could not back; it does not keep an index from being emptied later, since every holder can redeem. The approval is read at
@@ -976,8 +979,8 @@ components (section 2).
   `test/MintRequests.invariant.t.sol` is described in section 2.
 - **Security regression tests,** named after their ids, as `CLAUDE.md` gate 6 requires. v5's own that still bind:
   V5-M2, V5-L2 and V5-L3, re-targeted to the rule on units; V5-M1, V5-L1, V5R-1 and V5-I1 went with the Pyth-priced
-  settlement, and V5-I4 with Pyth's return as a check (`audits/retired/pyth-check.md`), which went in turn on
-  2026-12-09 with HK-15 and HK-25 (`audits/retired/quoted-rebalance.md`);
+  settlement, and V5-I4 with Pyth's return as a check (`audits/retired/pyth-check.md`), which went in turn
+  with HK-15 and HK-25 (`audits/retired/quoted-rebalance.md`);
   V5-I2, V5-I3 and V5R-I2 are recorded by documentation, and V5R-I1 is retired with Stage B. The older ids that bind
   (R04, R08, R10, R11, R14 to R16, R21, DA-13, DA-14, DA-17, DA-22, SA-07, CR-I01, RT-01, RT-21 and others) are in the
   weighted suites, as `audits/retired/v4.md` and `audits/retired/oracle.md` list. The red team of the oracle-free
@@ -1047,8 +1050,7 @@ the legal reading; the external audit, then `DeployWeighted`'s release hashes fi
 owner Safe (3 of 5) and the guardian's Safe on each chain, then `DeployWeighted` and `ConfigureWeighted` over the
 list, and the owner's approval of the wallets that create indexes; the roles' runbook and tool for signing a quote
 with each start (`docs/deployment.md`); a Hermes plan that serves the keeper its own prices (no contract waits on
-Hermes); a Sepolia deployment of this build, since Sepolia runs the oracle-free build of `5b7635f`, where anyone
-starts without a quote (`docs/deployment.md`); and the app side: `previewRebalance(newUnits)` and the listings as they now are, Wormhole Connect for bridging in and out, the
+Hermes); the keeper's executor on the test networks, which run this build (`docs/deployment.md`); and the app side: `previewRebalance(newUnits)` and the listings as they now are, Wormhole Connect for bridging in and out, the
 wrapped share and the Bridged and Custodial labels on every index, an index's coins shown against its weights, and a
 filler for `MintRequests`.
 
@@ -1073,7 +1075,7 @@ are in [CHANGELOG.md](CHANGELOG.md).
   of Pyth's five signing keys could take up to a fifth of each component per fill. The rule on units of section 3
   replaced it, and Pyth returned only as the check of section 3.10 (`audits/retired/oracle.md`,
   `audits/retired/pyth-check.md`).
-- **Pyth's check and a creation on its weights:** from 2026-11-22 to 2026-12-09 every fill was also valued at Pyth's
+- **Pyth's check and a creation on its weights:** every fill was also valued at Pyth's
   prices, and a creation held within 5% of its weights at them. The quote every start posts replaced both
   (`audits/retired/quoted-rebalance.md`).
 - **Swap venues:** THORChain and the zap's first PancakeSwap legs (`audits/retired/thorchain.md`,

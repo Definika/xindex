@@ -963,7 +963,47 @@ rebalance it replaced, and the later ones what was built on it and found in it.
     the record lists. Mutants LT1 and LT2 added (320 in all).
   - The factory's release hash moves, and nothing else's.
 
+- **The test networks run this build** (2026-12-09; `docs/deployment.md`). No contract under `src/` changed.
+  - `script/testnet/SetupTestMarket.s.sol` builds a Base Sepolia market beside Sepolia's: tUSDC and tUSDT as
+    currencies, tWBTC and four stock stand-ins (tNVDA, tAAPL, tTSLA, tCOIN) as components, every token but tUSDC
+    paired with tUSDC. `script/testnet/deploy-testnets.sh` builds it, deploys the build on both chains under the
+    deployer's key, lists, approves the creators, and bridges Sepolia ether to Base Sepolia when the deployer is short
+    there. It judges each `cast send` by the chain's state, since public nodes answer "nonce too low" for
+    transactions that land, and `RESUME_CHAINS` resumes a run cut short after its listings.
+  - Sepolia and Base Sepolia run `a2bb0ab`: four tokens listed on Sepolia, six on Base Sepolia, four approved
+    creators on each. `deployments/` records them.
+  - The keeper has a preset for Base Sepolia (chain 84532), which prices WETH and tWBTC alone. The bot and the
+    invariant checker share one viem chain map (`keeper/bot/viem-chains.mjs`): the checker's own lacked the new chain
+    and failed every round. The checker then ran once against Base Sepolia's deployment: no finding.
+  - Not done: the keeper's executor on either test network, and an auction filled there.
+
+- **The keeper's key in Azure Key Vault** (2026-12-09; `keeper/README.md`). `KEEPER_KEY_VAULT_KEY`, in place of
+  `KEEPER_KEY`, names a secp256k1 key in Key Vault's HSM, which signs every transaction for the service's managed
+  identity, so the key never leaves the vault. `keeper/bot/key-vault.mjs` brings `s` to the lower half (EIP-2), and
+  `keeperAccount` recovers the parity that gives the key's own address, refusing a signature that gives neither.
+  Seven unit tests and mutants AZ1 to AZ4; the harness signs real transactions through a fake vault backed by a local
+  key and gets that key's own transactions byte for byte.
+
+- **Anyone creates on the test networks** (2026-12-09, the owner's call, under "Product decisions"). The factory is
+  unchanged and keeps its gate:
+  - `script/testnet/OpenCreator.sol` is one creator the owner approves. It creates an index for any caller,
+    forwarding the creation fee, and offers the caller the creator role in the same call, which the caller takes with
+    the factory's `acceptCreator`. Its constructor refuses every chain but Sepolia, Base Sepolia and a local one.
+  - `deploy-testnets.sh` deploys and approves it as step 6 and records it as `openCreator`; a resumed run keeps the
+    build its record names. Live since 2026-12-10, each relay's code that build's: Sepolia
+    `0x0be9D62e6BD158e4af5eED86a93f790F2777c1bb`, Base Sepolia `0x6c915E755E5Be142f0a8ccc4367a748846a06533`.
+  - Tests in `test/OpenCreator.t.sol`, coverage 100%; mutants OC1 and OC2 (326 in all). Rehearsed first on an anvil
+    fork of Base Sepolia, where a wallet never approved created an index through it and took the role.
+  - Known limitation: the salt names the relay as the creator, so two callers who name the same index, its name,
+    symbol, coins, units and terms, collide, and the second is refused.
+
 ## Product decisions, as they were made
+
+**Anyone creates on the test networks** (the owner's call of 2026-12-09: "for testnet version lets let anyone create
+index when they come in our website"). On Sepolia and Base Sepolia every visitor creates an index; a mainnet keeps
+"Only approved wallets create". Built as a relay the owner approves, not as a factory without its gate, so the
+factory, its release hash and its rule stay one build on every chain. Faucet tokens are worth nothing, so the drain
+of an index created off its weights, which keeps the gate on a mainnet, takes nothing of value there.
 
 **The owner lists at once** (the owner's call of 2026-12-09). Asked which old rules are weak, the owner named "2 day
 listing for example", and chose "Owner lists at once" over a 1-hour delay and over keeping the 2 days. A listing

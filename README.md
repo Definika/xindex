@@ -116,19 +116,20 @@ token_i.balanceOf(index) >= floor(totalSupply × units_i × scale / 1e36) + tota
 `test/fork/BaseAddresses.fork.t.sol`, and `test/fork/BaseStocks.fork.t.sol` for Coinbase's stock tokens, which it
 runs on Base's own node); it follows the same audit.
 
-**Sepolia** (testnet):
+**Sepolia and Base Sepolia** (testnets) run this build, from `a2bb0ab`. On both, any wallet creates an index through
+`OpenCreator`, a relay the owner approves (`script/testnet/OpenCreator.sol`), and takes its creator role with
+`acceptCreator`; a mainnet keeps creation to the wallets its owner approves.
 
-| Contract | Address |
-|---|---|
-| WeightedIndexFactory | [`0x60b3CAA43781DE2385E3DFDb05FBfA0B9880549C`](https://sepolia.etherscan.io/address/0x60b3CAA43781DE2385E3DFDb05FBfA0B9880549C) |
-| WeightedHub (implementation) | [`0x00DAadC7e118298563d85405422827c65A7A3308`](https://sepolia.etherscan.io/address/0x00DAadC7e118298563d85405422827c65A7A3308) |
-| IndexZap | [`0xc915E58293f128F11Cb61A9a186aeC6f3AC390EA`](https://sepolia.etherscan.io/address/0xc915E58293f128F11Cb61A9a186aeC6f3AC390EA) |
-| BasketBuilder | [`0xcf422f4C9acCeF6284C416Fbe31926db909BA398`](https://sepolia.etherscan.io/address/0xcf422f4C9acCeF6284C416Fbe31926db909BA398) |
-| MintRequests | [`0x3A295af2E384FA7cdeF76651963357Bf050e994D`](https://sepolia.etherscan.io/address/0x3A295af2E384FA7cdeF76651963357Bf050e994D) |
+| Contract | Sepolia | Base Sepolia |
+|---|---|---|
+| WeightedIndexFactory | [`0x84475Ee634263A535A0Aa85B05FE2d6291d6E546`](https://sepolia.etherscan.io/address/0x84475Ee634263A535A0Aa85B05FE2d6291d6E546) | [`0x3541347212cc20603F6dBBC49da3fFfE75e12CB1`](https://sepolia.basescan.org/address/0x3541347212cc20603F6dBBC49da3fFfE75e12CB1) |
+| IndexZap | [`0x0bA5daF951934D51D3AF97687c51F88A944fe8E1`](https://sepolia.etherscan.io/address/0x0bA5daF951934D51D3AF97687c51F88A944fe8E1) | [`0xf021fA4D07E217a005D331ed573bF8E4a2202E1F`](https://sepolia.basescan.org/address/0xf021fA4D07E217a005D331ed573bF8E4a2202E1F) |
+| BasketBuilder | [`0xbD0d04b23Cd1013C590A08FE48Ca2f0681CB35a6`](https://sepolia.etherscan.io/address/0xbD0d04b23Cd1013C590A08FE48Ca2f0681CB35a6) | [`0x9E6df8aD499A9D60669bC07cA718576B10931523`](https://sepolia.basescan.org/address/0x9E6df8aD499A9D60669bC07cA718576B10931523) |
+| MintRequests | [`0x2af006115F0FEaeb43347b5Ed8C4DaB5798EEFDc`](https://sepolia.etherscan.io/address/0x2af006115F0FEaeb43347b5Ed8C4DaB5798EEFDc) | [`0x6D09e467cBE890f958f35F1d787E027E11ED0954`](https://sepolia.basescan.org/address/0x6D09e467cBE890f958f35F1d787E027E11ED0954) |
+| OpenCreator | [`0x0be9D62e6BD158e4af5eED86a93f790F2777c1bb`](https://sepolia.etherscan.io/address/0x0be9D62e6BD158e4af5eED86a93f790F2777c1bb) | [`0x6c915E755E5Be142f0a8ccc4367a748846a06533`](https://sepolia.basescan.org/address/0x6c915E755E5Be142f0a8ccc4367a748846a06533) |
 
-Sepolia runs the oracle-free build of `5b7635f`, where anyone may start a rebalance without a quote; this branch's
-build, where every start is the owner's or guardian's and quoted, is not deployed there.
-The test tokens, the owner and guardian, and how to use them are in [docs/deployment.md](docs/deployment.md).
+`deployments/` records every address. The hub implementation, `WeightedMath`, the test tokens, the owner and guardian,
+the earlier Sepolia deployments and how to use them are in [docs/deployment.md](docs/deployment.md).
 
 ## Getting started
 
@@ -149,7 +150,7 @@ Coverage, fork tests against mainnet, static analysis and the keeper's tests are
 ```
 src/                 the protocol's contracts, their interfaces and libraries
 test/                unit, fuzz, invariant and regression tests; test/fork/ runs against mainnet
-script/              deployment, listing and token-check scripts, and the Sepolia test market
+script/              deployment, listing and token-check scripts; script/testnet/ the test markets, the open-creation relay and the testnet deploy
 abi/                 the ABIs apps decode with
 keeper/              the auction keeper: a bot, its executor contract and the restock service
 docs/                integration, deployment and development guides; docs/design/ holds the design records
@@ -163,7 +164,7 @@ audits/              review reports, the records of what each redesign retired, 
 - [Known limitations](docs/known-limitations.md): what the contracts do not protect against.
 - [Assets](docs/assets.md): the listing policy, the asset list and the labels an app must show.
 - [Design decisions](docs/decisions.md), and what is not built yet.
-- [Deployment](docs/deployment.md): deploying, operating, and the Sepolia test deployment.
+- [Deployment](docs/deployment.md): deploying, operating, and the Sepolia and Base Sepolia test deployments.
 - [Development](docs/development.md): building, testing and CI.
 - [Keeper](keeper/README.md): running the auction keeper.
 - [Changelog](CHANGELOG.md): the version history and every decision.

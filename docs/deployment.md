@@ -130,7 +130,7 @@ CHECK=<token,...> forge script script/CheckToken.s.sol --fork-url <any evm rpc>
 ```
 
 **Listings** go through `script/ConfigureWeighted.s.sol`, or the equivalent calls through the Safe:
-`listToken(token)` for each coin, in force at once (a 2-day delay until 2026-12-09). A listing carries no price
+`listToken(token)` for each coin, in force at once. A listing carries no price
 feed. `V5_WHITELIST=default` is the first four coins of `script/Listings.sol` (WETH, WBTC, LINK and UNI)
 and `V5_WHITELIST=wide` the rest, 414 in all; on BNB Chain `V5_WHITELIST=bnb` is that chain's 366, and on Base
 `V5_WHITELIST=base` its 500. On Base the script cannot read Coinbase's stock tokens under the pinned
@@ -249,6 +249,7 @@ limit orders use it. The listed tokens are tWBTC, WETH, tLINK and tUNI.
 | IndexZap | `0x0bA5daF951934D51D3AF97687c51F88A944fe8E1` |
 | BasketBuilder | `0xbD0d04b23Cd1013C590A08FE48Ca2f0681CB35a6` |
 | MintRequests | `0x2af006115F0FEaeb43347b5Ed8C4DaB5798EEFDc` |
+| OpenCreator (`d9a4c7a`, approved as a creator) | `0x0be9D62e6BD158e4af5eED86a93f790F2777c1bb` |
 | Owner (the deployer's key) | `0x82cF2fDb2Ccdf463f90379568a2483Cd6E732053` |
 | Guardian | `0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1` |
 | Pyth (the keeper's prices; read by the oldest deployment's hub alone) | `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21` |
@@ -306,6 +307,7 @@ The deployer's ether came from Sepolia over Base's standard bridge (`depositETHT
 | IndexZap | `0xf021fA4D07E217a005D331ed573bF8E4a2202E1F` |
 | BasketBuilder | `0x9E6df8aD499A9D60669bC07cA718576B10931523` |
 | MintRequests | `0x6D09e467cBE890f958f35F1d787E027E11ED0954` |
+| OpenCreator (`d9a4c7a`, approved as a creator) | `0x6c915E755E5Be142f0a8ccc4367a748846a06533` |
 | Owner (the deployer's key) | `0x82cF2fDb2Ccdf463f90379568a2483Cd6E732053` |
 | Guardian | `0x8cef9aAa300aA0A1EA5A0D8593EFc9ADED7B55a1` |
 | tUSDC / tUSDT (FaucetToken, 6 decimals) | `0x0F7e909C7c3Ac90AD7b7db40a26dF7b1f660b766` / `0x1Bd45318671106ca3f1d4C127Fc69531541aa8d4` |

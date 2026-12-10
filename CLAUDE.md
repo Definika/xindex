@@ -20,7 +20,7 @@ theirs, fixed for that proposal, and a tolerance. Anyone fills it: the executor 
 index accepts them when every leg stays inside its unit caps, a weighted gain in units clears a bar that falls with
 time, and, at the quote's prices, the fill brings in at least what it takes out less the tolerance, a check that can
 only refuse (`docs/design/rebalance.md`, section 10). No contract reads a price: not a fill, a creation, an issue, a
-redeem or a claim. Pyth, which checked every fill from 2026-11-22, left the protocol on 2026-12-09
+redeem or a claim. Pyth, which once checked every fill, is gone from the contracts
 (`audits/retired/quoted-rebalance.md`); the keeper still prices its own trades at Pyth's prices off chain.
 
 **Three deployments that share nothing**, on Ethereum, BNB Chain and Base: the same contracts, each under its own owner
@@ -51,15 +51,16 @@ without whom no index rebalances; and the DEXes a leg names. Nothing crosses a c
 executor, a filler's, holds no role.
 
 Nothing is deployed on a mainnet. Sepolia and Base Sepolia run this build, from `a2bb0ab`, owned by the deployer's key
-with an externally owned guardian; `deployments/` records the addresses and `docs/deployment.md` describes them.
+with an externally owned guardian, and there any wallet creates an index through the open-creation relay (under
+"Product decisions"); `deployments/` records the addresses and `docs/deployment.md` describes them.
 
 ## Where it stands
 
 Built and gated: the factory, the hub and its math, the zap, the basket builder and `MintRequests`; the
 deploy, configure and admission scripts with an address book per chain; and the keeper (`keeper/`): its bot and
-executor, the restock service and the invariant checker. On the current build: 616 tests without an RPC, coverage 100%
-on every file, the mutation gate's 320 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
-`test/vectors/proofs.py` passing; the keeper's 94 Solidity tests, 254 unit tests and 15 harness tests. The fork suites
+executor, the restock service and the invariant checker. On the current build: 621 tests without an RPC, coverage 100%
+on every file, the mutation gate's 326 mutants all killed, Aderyn and Wake silent, the settlement vectors replayed and
+`test/vectors/proofs.py` passing; the keeper's 94 Solidity tests, 262 unit tests and 19 harness tests. The fork suites
 have not run on the quoted rebalance: before it, those of all three chains passed near each head, save what needs an
 archive node (below) and `IndexZap.fork`'s `testFork_mintWithUSDC`, whose $100 sanity floor the basket misses at
 today's prices.
@@ -73,8 +74,9 @@ Before any mainnet:
   transaction per index; and monitors on `RebalanceQuoted`.
 - A Hermes plan for the keeper, whose own prices are Pyth's: no contract needs one.
 - On each chain: the owner Safe and the guardian's Safe, and the approved creators.
-- The app moved to the testnet deployments of this build: `createAndIssue`, the weights interface, `localRoute`,
-  both pauses, `listToken`, and starts that are the roles' alone; and the keeper's executor deployed on them.
+- The app served on the testnet deployments of this build, which it is wired to (`createAndIssue`, the weights
+  interface, `localRoute`, both pauses, `listToken`, starts that are the roles' alone, creation through the relay) but
+  does not serve yet; and the keeper's executor deployed on them.
 - Runs on an archive node: `WeightedHub.fork`'s two whole-list tests, `CheckToken.fork` and the keeper's end-to-end
   test, which outrun a public node's window.
 - The 26 attestations and RAY's update; the platform's fee policy (its fee, the referrer's share, its streaming rate,
@@ -88,7 +90,7 @@ For more:
   properties, where to look first, and every earlier review's open ids.
 - `docs/design/rebalance.md`: the rebalance's spec: the rule, why it is safe, the auction, what a fill can take.
 - `docs/design/changeable-weights.md`: the weights' notice. `docs/design/pyth-check.md` and
-  `docs/design/ondo-svalue.md` record Pyth's check and Ondo's sValue on chain, retired on 2026-12-09.
+  `docs/design/ondo-svalue.md` record Pyth's check and Ondo's sValue on chain, both retired.
 - `docs/design/rebalance-state-machine.md`: the rebalance's six states, the transition matrix, the clock's
   boundaries and the invariants, with the test and the mutants that pin each cell.
 - `docs/design/settlement-vectors.md` and `docs/design/settlement-proofs.md`: the exact model, its vectors and the
@@ -186,8 +188,8 @@ first.
 5. The Wake VS Code analyzer reports no errors or warnings on `src/`. Its reentrancy detector does not model reentrancy
    guards; the documented suppressions are on the `redeem` call in `IndexZap._burnBasket`, the `permit` call in
    `IndexZap._tryPermit`, the `redeem` call in `BasketBuilder.redeem`, and the clone's `initialize` call in
-   `WeightedIndexFactory._initializeIndex`, which the creation fee's transfer now follows. v5 adds the executor callback in `WeightedHub`.
-   RW-6 adds the `accrueFees` call in `WeightedIndexFactory.acceptCreator`, as a block (`wake-disable reentrancy` to
+   `WeightedIndexFactory._initializeIndex`, which the creation fee's transfer follows, and on the executor callback in
+   `WeightedHub`. The `accrueFees` call in `WeightedIndexFactory.acceptCreator` (RW-6) carries one as a block (`wake-disable reentrancy` to
    `wake-enable reentrancy`), since forge lint's marker has to sit directly above that call and Aderyn's at its end.
    Aderyn (Cyfrin's analyzer, `aderyn .`, and its VS Code extension) reports nothing on `src/` either. `aderyn.toml`
    excludes the rules the design rejects, each with its reason, as `foundry.toml` does for lint; a verified false
@@ -374,21 +376,16 @@ treasury's key, also never the owner's or the guardian's. Its invariant checker 
 and the basket builder each round and reports any property that does not hold, the hub's invariant on the recorded
 units and scale it reads from storage (`HUB_STATE_SLOTS`, pinned by `test_theCheckersHubSlotsAreTheHubs`) among them.
 
-Deleted as unused, and recoverable from git at `f83dcab`: the v4 hackathon demo (`demo/`), the reviews'
-PoC tests (`audit/poc/`, which the audit records still cite), v4's market-cap analysis scripts (`design/analysis/`), the
-v4 architecture PDF with its builder (`design/build_pdf.py`), the BNB Chain deployment (`script/BnbChainAddresses.sol`,
-its list and fork suite), and the design records of retired designs and research (v4's hybrid architecture, Stage B's
-spec and interfaces, Stage C, the chain and L2 research, the hackathon plan, the two-chain decision), which the audit
-records also cite. Deleted for the same reason, and recoverable from git at `922da1d`: the probes of the
-RY and RZ red teams (`audit/poc/`, which their records cite) and the source of the flow video (`docs/video/`).
+What the audit records cite and the tree no longer holds is in git: the reviews' PoC tests and the records of retired
+designs at `f83dcab`, the RY and RZ red teams' probes at `922da1d`.
 
 ## Design rules that must not be broken
 
 - **Nothing reads a price.** No contract reads a feed, a pool's price or an oracle, by any name: not a rebalance, not
   a creation, an issue, a redeem or a claim (`test_noContractNamesPyth`, `test_A713_noContractReadsAPrice`). A
   rebalance is safe on units alone, so no feed can block an exit, misprice a mint or set the terms of a rebalance.
-  Pyth checked every fill from 2026-11-22 to 2026-12-09, and left for the roles' quote below
-  (`audits/retired/quoted-rebalance.md`): do not bring a feed back into a contract without the owner's call. Valuing
+  Pyth's check on every fill gave way to the roles' quote below (`audits/retired/quoted-rebalance.md`): do not bring
+  a feed back into a contract without the owner's call. Valuing
   an index is the app's job, and the keeper's for its own trades, off chain. The zap swaps, but reads no price: it
   enforces the limits its caller sets.
 - **Only the roles start a rebalance, and every start is quoted.** `startRebalance(keepMask, prices, tolerance)` is
@@ -618,8 +615,8 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
     index; only the owner lifts it (`resumeMinting`), each on its own. It is the brake for an index or a build found
     to have a fault, so that no new deposit enters it, and it is the one thing short of an upgrade key the design
     takes: the code of an index stays fixed. It lives in the factory alone: `feeTerms` answers `allowed` false while
-    either pause holds, and the hub, which already asks before an issue, reverts `NotAllowedMinter`; the hub's code
-    did not change. Only an issue reads `allowed`. A redeem, `redeemSkipping`, a claim, a transfer, a fee accrual
+    either pause holds, and the hub, which already asks before an issue, reverts `NotAllowedMinter`. Only an issue
+    reads `allowed`. A redeem, `redeemSkipping`, a claim, a transfer, a fee accrual
     and a rebalance never do (`test_aPauseStopsIssuesAndNoExitNorARebalance`, mutant MP6): never make any of them
     read it, and never add a pause the hub itself holds. What it costs: a hostile or compromised guardian can stop
     every mint until the owner lifts the pause, and pause again, until the owner replaces it after
@@ -641,8 +638,8 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   - **Listings.** `listToken(token)`, the owner's alone, lists a token at once and records its decimals, read from the
     token in that call; they bound the units an index may start with (`maxUnitsOf`). A listed token cannot be listed
     again (`AlreadyListed`). A relisting is a new owner's call that reads the decimals anew, and the bound reaches only
-    indexes created after it. A listing carries no price id. There is no listing delay (the owner's call of
-    2026-12-09, below): a listing reaches only indexes created afterwards, and only wallets the owner approved create
+    indexes created after it. A listing carries no price id. There is no listing delay (the owner's call, below): a
+    listing reaches only indexes created afterwards, and only wallets the owner approved create
     one, at once, so the 2 days guarded nothing the approval did not already give the owner. The guardian's answer to
     a wrong listing is `delist`. Do not bring a listing delay back on its own: it is worth having only beside a delay
     on the approval of creators.
@@ -707,7 +704,7 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
     Metarouter, like a Universal Router, spends its own balance when the payer is not the user and returns it in
     the same call. `DeployWeighted` takes the chain's DEX from its address book alone (`pinnedLocalVenue`), and
     `checkDeployment` refuses a zap and a builder that name different ones, or, on a pinned chain, not the book's.
-    What it costs, said to the owner: PancakeSwap's Safe can pause its router and its V3 factory's owner sets the
+    What it costs: PancakeSwap's Safe can pause its router and its V3 factory's owner sets the
     farm contracts its pools call; Aero's Safe sets its pools' fee and MEV-tax modules and can pause its basic pools.
     Each can make that venue's legs revert or cost more, within the caller's limits; none can take a pre-funded leg.
     Not used: PancakeSwap's Infinity pools and Uniswap V4's hooked pools (hooks), PancakeSwap's StableSwap, and the
@@ -953,11 +950,12 @@ RY and RZ red teams (`audit/poc/`, which their records cite) and the source of t
   (CR-I35). `test/fork/MainnetAddresses.fork.t.sol` checks `script/MainnetAddresses.sol` that way and lists both lists
   on a fresh factory, and `test_CRL08_theListsAreTheReleaseRecord` pins every list's addresses
   against a table written independently of them. The WBTC
-  address is `0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599`; an earlier draft had a wrong one. A Wormhole copy of a
+  address is `0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599`. A Wormhole copy of a
   Binance-Peg coin the app labels Custodial. `script/PythIds.sol` holds each coin's Pyth id for the keeper alone,
   which prices its own trades off chain; no contract or script reads it. BNB Chain's addresses are
-  `script/BnbChainAddresses.sol`, checked the same way by `test/fork/BnbChainAddresses.fork.t.sol`, its list pinned by
-  `test_CRL08_theBnbListIsTheReleaseRecord`.
+  `script/BnbChainAddresses.sol` and Base's `script/BaseAddresses.sol`, checked the same way by
+  `test/fork/BnbChainAddresses.fork.t.sol` and `test/fork/BaseAddresses.fork.t.sol`, their lists pinned by
+  `test_CRL08_theBnbListIsTheReleaseRecord` and `test_CRL08_theBaseListIsTheReleaseRecord`.
 
 ## Product decisions already made (do not re-litigate silently)
 
@@ -970,10 +968,9 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   team creates the index and hands the partner the creator role with its fee (`transferCreator`, `acceptCreator`).
   Open creation is refused for its cost: with no price behind a creator's units, a creator could make an index off its
   weights. Since every start is the roles' and quoted, a creator can no longer drain such an index through its own
-  auctions, but the gate stays, as said to the owner before that build; reopening it is the owner's call. It makes the team the
-  issuer and gatekeeper of every index, which counsel's reading must cover.
-- **On the test networks anyone creates** (the owner's call of 2026-12-09: "for testnet version lets let anyone create
-  index when they come in our website"). The factory is unchanged and keeps its gate: its owner approves one relay,
+  auctions, but the gate stays; reopening it is the owner's call. It makes the team the issuer and gatekeeper of every
+  index, which counsel's reading must cover.
+- **On the test networks anyone creates.** The factory is unchanged and keeps its gate: its owner approves one relay,
   `script/testnet/OpenCreator.sol`, which any wallet creates through and which offers the caller the creator role in
   the same call (`acceptCreator` takes it). Its constructor refuses every chain but Sepolia, Base Sepolia and a local
   one, the app's startup check refuses a relay on chains 1, 56 and 8453, and a mainnet keeps the rule above. Faucet
@@ -1000,13 +997,11 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   rebalance, create an index, issue, redeem or claim: the executor names the units, and the index checks a gain in
   units against a falling bar. The owner's reason: security against oracle attacks. Replacing the rebalance with
   fixed amounts per token is not taken.
-- **Reserve's way: every start is the roles', with their quote** (the owner's call of 2026-12-09, "lets build it that
-  way than", after asking how Reserve prices a rebalance and whether creators would gain power over other minters).
-  Only the owner or guardian starts a rebalance, each start posting prices of theirs and a tolerance that can only
-  refuse a fill; strangers and creators start nothing. Pyth's check on every fill (2026-11-22) and on creation went
-  with it, and so did Ondo's sValue read on chain, `PythPrices` and every price feed a listing carried: Pyth covered
-  part of the lists (265 of Base's 478 stocks), in US hours, behind a paid Hermes plan, and no provider prices them
-  all. Chainlink stays refused. What it costs, said to the owner before the build: the roles' Safes sign prices for
+- **Reserve's way: every start is the roles', with their quote.** Only the owner or guardian starts a rebalance, each
+  start posting prices of theirs and a tolerance that can only refuse a fill; strangers and creators start nothing.
+  Pyth's check on every fill and on creation went with it, and so did Ondo's sValue read on chain, `PythPrices` and
+  every price feed a listing carried: Pyth covered part of the lists (265 of Base's 478 stocks), in US hours, behind a
+  paid Hermes plan, and no provider prices them all. Chainlink stays refused. What it costs: the roles' Safes sign prices for
   each rebalance of each index, weekly to quarterly, and an index whose roles sign nothing does not rebalance; no
   funds are at risk. A hot key that narrows prices before each auction, Reserve's launcher, is not taken.
 - **Every fill restarts a week**, `MIN_REBALANCE_INTERVAL`, whatever its mask or quote; an index's own interval holds
@@ -1025,12 +1020,11 @@ words, what was weighed, and what it replaced. If a change would alter any of th
   Ethereum; the zap, which settles in one transaction, cannot use UniswapX.
 
 **The listings**
-- **The owner lists at once** (the owner's call of 2026-12-09, asked which old rules are weak: "2 day listing for
-  example", then "Owner lists at once"). `listToken` replaces the 2-day `LISTING_DELAY`, the 7-day window to execute
-  it and the guardian's cancel of a pending listing; the guardian delists instead. Said with it: a compromised owner
-  could list a token and approve itself to create in one breath, as it could already approve itself at once, and an
-  index on such a token reaches only those who buy it. The guardian's delay (7 days) and the weights' notice (7 days)
-  were asked about too and stay, the owner not choosing. `audits/retired/listing-delay.md` lists the ids that went.
+- **The owner lists at once.** `listToken` replaces the 2-day `LISTING_DELAY`, the 7-day window to execute it and the
+  guardian's cancel of a pending listing; the guardian delists instead. What it costs: a compromised owner could list
+  a token and approve itself to create in one breath, as it could already approve itself at once, and an index on
+  such a token reaches only those who buy it. The guardian's delay (7 days) and the weights' notice (7 days) stay.
+  `audits/retired/listing-delay.md` lists the ids that went.
 - **The admission rule is the WBT rule** (`CheckToken`: a token that can both blacklist a holder and destroy its balance
   is refused), waived token by token where the owner admits an issuer: Tether Gold, Ondo's tokens, Coinbase's. A
   blacklist alone is no bar to listing.
